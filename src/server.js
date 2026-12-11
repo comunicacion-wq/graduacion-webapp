@@ -3403,6 +3403,70 @@ app.post("/students/:id/resend-credentials", requireAuth, requireRole("ADMIN"), 
   res.redirect(`/students/${studentId}`);
 });
 
+// ==========================================
+// ENVIAR BOLETOS DE GRADUACION
+// ==========================================
+
+app.post("/students/:id/send-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
+  try {
+
+    const studentId = Number(req.params.id);
+
+    const info = await getStudentTotals(studentId);
+
+    if (!info) {
+      return res.status(404).send("Alumno no encontrado.");
+    }
+
+    const { student, totals } = info;
+
+    const balance = Number(totals.balance);
+
+    if (
+      student.billing_active !== true ||
+      student.graduation_active === false ||
+      student.graduation_status === "REFUNDED" ||
+      totals.balance == null ||
+      !Number.isFinite(balance) ||
+      balance > 0
+    ) {
+      flash(req, "danger", "El alumno no cumple los requisitos para recibir sus boletos.");
+      return res.redirect(`/students/${studentId}`);
+    }
+
+    const phone = String(student.phone_e164 || "")
+      .replace(/\D/g, "");
+
+    if (!/^\d{8,15}$/.test(phone)) {
+      flash(req, "danger", "El alumno no tiene un teléfono válido registrado.");
+      return res.redirect(`/students/${studentId}`);
+    }
+
+    const message = `¡Felicidades, ${student.full_name}! 🎓
+
+Has liquidado tu paquete de graduación.
+
+Ingresa a nuestro portal estudiantil para consultar y descargar tus boletos de acceso.
+
+https://portalitcc.com/estudiantes
+
+Inicia sesión con tus credenciales y selecciona el apartado de Boletos de graduación.
+
+Universidad y Preparatoria ITCC
+#YoSoyITCC`;
+
+    const whatsappLink =
+      `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+
+    await audit(req, "PREPARE_GRADUATION_TICKETS_MESSAGE", "STUDENT", studentId, {});
+
+    return res.redirect(whatsappLink);
+
+  } catch (err) {
+    console.error("Error al preparar envío de boletos:", err);
+    res.status(500).send("Error al preparar envío de boletos.");
+  }
+});
 // Excel import placeholder
     
 app.get("/students/import", requireAuth, requireRole("ADMIN"), async (req,res) => {
