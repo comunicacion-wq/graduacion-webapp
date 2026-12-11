@@ -3442,15 +3442,47 @@ app.post("/students/:id/send-tickets", requireAuth, requireRole("ADMIN"), async 
       return res.redirect(`/students/${studentId}`);
     }
 
-    const message = `¡Felicidades, ${student.full_name}! 🎓
+   await ensureIncludedGraduationTickets(studentId);
+
+const downloadLink =
+  await createGraduationDownloadLink(studentId);
+
+const accountResult = await q(`
+  SELECT u.username
+  FROM student_accounts sa
+  JOIN users u ON u.id = sa.user_id
+  WHERE sa.student_id = $1
+    AND u.role = 'STUDENT'
+    AND u.active = true
+  LIMIT 1
+`, [studentId]);
+
+const username = accountResult.rows[0]?.username;
+
+const portalAccess = username
+  ? `Usuario: ${username}
+Contraseña: utiliza tu contraseña actual.`
+  : "Si todavía no tienes acceso al portal, comunícate con Control Escolar.";
+
+const message = `¡Felicidades, ${student.full_name}! 🎓
 
 Has liquidado tu paquete de graduación.
 
-Ingresa a nuestro portal estudiantil para consultar y descargar tus boletos de acceso.
+🎟️ DESCARGA TUS BOLETOS DE GRADUACIÓN
+
+${downloadLink}
+
+Desde esta liga podrás descargar tus boletos incluidos y los boletos adicionales que hayas adquirido.
+
+La liga tiene una vigencia de 14 días.
+
+📲 PORTAL ESTUDIANTIL
 
 https://portalitcc.com/estudiantes
 
-Inicia sesión con tus credenciales y selecciona el apartado de Boletos de graduación.
+${portalAccess}
+
+Recuerda que cada boleto cuenta con un código QR único y solamente podrá utilizarse una vez.
 
 Universidad y Preparatoria ITCC
 #YoSoyITCC`;
@@ -7148,13 +7180,172 @@ const tickets = await Promise.all(
 // DESCARGAR BOLETO DE GRADUACIÓN EN PDF
 // ==========================================
 
-app.get("/portal/tickets/:ticketId/download",
-  requireStudentPortal,
-  async (req, res) => {
-    try {
+// ==========================================
+// LIGAS PRIVADAS DE BOLETOS
+// ==========================================
+async function ensureIncludedGraduationTickets(studentId) {
 
-      const studentId =
-        req.session.studentUser.student_id;
+  const currentYear = new Date().getFullYear();
+
+  await q(`
+    WITH stats AS (
+      SELECT
+        COUNT(*) FILTER (
+          WHERE ticket_type = 'INCLUDED'
+        )::int AS included_count,
+
+        COALESCE(
+          MAX(
+            CASE
+              WHEN folio ~ '[0-9]{3}$'
+              THEN RIGHT(folio, 3)::int
+              ELSE 0
+            END
+          ), 0
+        )::int AS last_number
+
+      FROM graduation_tickets
+      WHERE student_id = $1
+    )
+
+    INSERT INTO graduation_tickets (
+      student_id,
+      folio,
+      secure_token,
+      ticket_type,
+      status
+    )
+
+    SELECT
+      $1,
+      CONCAT(
+        'ITCC-', $2::int, '-', $1::int, '-',
+        LPAD((last_number + n)::text, 3, '0')
+      ),
+      gen_random_uuid()::text,
+      'INCLUDED',
+      'AVAILABLE'
+
+    FROM stats
+    CROSS JOIN LATERAL generate_series(
+      1, GREATEST(0, 5 - included_count)
+    ) AS seq(n)
+
+    ON CONFLICT (folio) DO NOTHING
+
+  `, [studentId, currentYear]);
+
+  const result = await q(`
+    SELECT COUNT(*)::int AS total
+    FROM graduation_tickets
+    WHERE student_id = $1
+      AND ticket_type = 'INCLUDED'
+  `, [studentId]);
+
+  if (Number(result.rows[0]?.total || 0) < 5) {
+    throw new Error("No se completó la generación de boletos.");
+  }
+
+}
+async function createGraduationDownloadLink(studentId) {
+  await q(`
+    CREATE TABLE IF NOT EXISTS graduation_download_links (
+      token_hash TEXT PRIMARY KEY,
+      student_id INTEGER NOT NULL
+        REFERENCES students(id) ON DELETE CASCADE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
+  const token = crypto.randomBytes(32).toString("hex");
+
+  const tokenHash = crypto
+    .createHash("sha256")
+    .update(token)
+    .digest("hex");
+
+  await q(`
+    INSERT INTO graduation_download_links
+      (token_hash, student_id, expires_at)
+    VALUES ($1, $2, NOW() + INTERVAL '14 days')
+  `, [tokenHash, studentId]);
+
+  return `https://portalitcc.com/boletos/${token}`;
+}
+
+async function getPrivateTicketStudent(token) {
+
+  if (!/^[a-f0-9]{64}$/.test(String(token || ""))) {
+    return null;
+  }
+
+  const tokenHash = crypto
+    .createHash("sha256")
+    .update(token)
+    .digest("hex");
+
+  const result = await q(`
+    SELECT s.id
+    FROM graduation_download_links l
+    JOIN students s ON s.id = l.student_id
+    WHERE l.token_hash = $1
+      AND l.expires_at > NOW()
+      AND s.billing_active = true
+      AND s.graduation_active = true
+      AND s.package_id IS NOT NULL
+      AND COALESCE(s.graduation_status, 'ACTIVE') <> 'REFUNDED'
+  `, [tokenHash]);
+
+  const studentId = result.rows[0]?.id;
+
+  if (!studentId) return null;
+
+  const info = await getStudentTotals(studentId);
+  const balance = Number(info?.totals?.balance);
+
+  if (
+    info?.totals?.balance == null ||
+    !Number.isFinite(balance) ||
+    balance > 0
+  ) {
+    return null;
+  }
+
+  return studentId;
+}
+
+// ==========================================
+// PAGINA PRIVADA DE DESCARGA
+// ==========================================
+
+app.get("/boletos/:token", async (req, res) => {
+  try {
+
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+
+    const studentId =
+      await getPrivateTicketStudent(req.params.token);
+
+    if (!studentId) {
+      return res.status(403).send(
+        "La liga ha vencido o los boletos no están disponibles."
+      );
+    }
+
+    const result = await q(`
+      SELECT id
+      FROM graduation_tickets
+      WHERE student_id = $1
+        AND status = 'AVAILABLE'
+      ORDER BY id ASC
+    `, [studentId]);
+
+    const buttons = result.rows.map((ticket, index) => `
+      <a style="
+        display:block;
       
 // ==========================================
 // BLOQUEAR DESCARGA SI EXISTE ADEUDO
@@ -7239,8 +7430,17 @@ const ticketId =
       }
 
 
-      const ticket =
-        ticketResult.rows[0];
+    const ticket =
+  ticketResult.rows[0];
+
+if (
+  req.params.token &&
+  ticket.status !== "AVAILABLE"
+) {
+  return res.status(403).send(
+    "Este boleto ya no está disponible."
+  );
+}
 
 
       // ==========================================
