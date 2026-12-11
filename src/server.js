@@ -7039,96 +7039,7 @@ if (hasPendingBalance) {
 // GENERAR 5 BOLETOS INCLUIDOS AL LIQUIDAR
 // ==========================================
 
-const existingIncludedResult = await q(
-  `
-  SELECT COUNT(*)::int AS total
-  FROM graduation_tickets
-  WHERE student_id = $1
-    AND ticket_type = 'INCLUDED'
-  `,
-  [studentId]
-);
-
-const existingIncluded =
-  Number(
-    existingIncludedResult.rows[0]?.total || 0
-  );
-
-const includedToCreate =
-  Math.max(
-    0,
-    5 - existingIncluded
-  );
-
-if (includedToCreate > 0) {
-
-  const lastNumberResult = await q(
-    `
-    SELECT
-      COALESCE(
-        MAX(
-          CASE
-            WHEN folio ~ '[0-9]{3}$'
-            THEN RIGHT(folio, 3)::int
-            ELSE 0
-          END
-        ),
-        0
-      )::int AS last_number
-    FROM graduation_tickets
-    WHERE student_id = $1
-    `,
-    [studentId]
-  );
-
-  let lastNumber =
-    Number(
-      lastNumberResult.rows[0]?.last_number || 0
-    );
-
-  const currentYear =
-    new Date().getFullYear();
-
-  for (
-    let index = 1;
-    index <= includedToCreate;
-    index += 1
-  ) {
-
-    lastNumber += 1;
-
-    const folio =
-      `ITCC-${currentYear}-${studentId}-${String(lastNumber).padStart(3, "0")}`;
-
-    const secureToken =
-      crypto.randomUUID();
-
-    await q(
-      `
-      INSERT INTO graduation_tickets (
-        student_id,
-        folio,
-        secure_token,
-        ticket_type,
-        status
-      )
-      VALUES (
-        $1,
-        $2,
-        $3,
-        'INCLUDED',
-        'AVAILABLE'
-      )
-      ON CONFLICT (folio) DO NOTHING
-      `,
-      [
-        studentId,
-        folio,
-        secureToken
-      ]
-    );
-  }
-}
+await ensureIncludedGraduationTickets(studentId);
   const ticketResult = await q(
     `
     SELECT
@@ -7336,17 +7247,143 @@ app.get("/boletos/:token", async (req, res) => {
     }
 
     const result = await q(`
-      SELECT id
-      FROM graduation_tickets
-      WHERE student_id = $1
-        AND status = 'AVAILABLE'
-      ORDER BY id ASC
+SELECT id, folio, ticket_type
+FROM graduation_tickets
+WHERE student_id = $1
+  AND status = 'AVAILABLE'
+ORDER BY
+  CASE WHEN ticket_type = 'INCLUDED' THEN 0 ELSE 1 END,
+  id ASC
     `, [studentId]);
 
-    const buttons = result.rows.map((ticket, index) => `
+    const buttons = result.rows.map((ticket) => `
       <a style="
         display:block;
-      
+        padding:15px;
+        margin:12px 0;
+        background:${ticket.ticket_type === "EXTRA" ? "#967000" : "#482080"};
+        color:white;
+        text-decoration:none;
+        border-radius:8px;
+        text-align:center;
+      " href="/boletos/${req.params.token}/${ticket.id}">
+
+        ${ticket.ticket_type === "EXTRA"
+          ? "Descargar boleto extra"
+          : "Descargar boleto incluido"}
+
+        <br>
+
+        <small>
+          Folio: ${String(ticket.folio).replace(/[^a-zA-Z0-9_-]/g, "")}
+        </small>
+
+      </a>
+    `).join("");
+
+    const includedCount = result.rows.filter(
+      ticket => ticket.ticket_type === "INCLUDED"
+    ).length;
+
+    const extraCount = result.rows.filter(
+      ticket => ticket.ticket_type === "EXTRA"
+    ).length;
+
+    res.send(`
+      <!DOCTYPE html>
+      <html lang="es">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="referrer" content="no-referrer">
+        <title>Boletos de graduación | ITCC</title>
+      </head>
+
+      <body style="
+        font-family:Arial,sans-serif;
+        background:#f5f3f8;
+        max-width:500px;
+        margin:40px auto;
+        padding:20px;
+      ">
+
+        <h1 style="color:#482080;">ITCC</h1>
+
+        <p>Universidad y Preparatoria</p>
+
+        <h2>Tus boletos de graduación</h2>
+
+        <div style="
+          background:white;
+          padding:20px;
+          border-radius:10px;
+          margin-bottom:20px;
+        ">
+
+          <p>Boletos incluidos disponibles: <b>${includedCount}</b></p>
+
+          <p>Boletos extras disponibles: <b>${extraCount}</b></p>
+
+          <p>Total disponible: <b>${result.rows.length}</b></p>
+
+        </div>
+
+        ${buttons || "<p>No hay boletos disponibles.</p>"}
+
+        <p>Cada código QR es válido para un solo acceso.</p>
+
+        <p>Universidad y Preparatoria ITCC</p>
+
+        <p>#YoSoyITCC</p>
+
+      </body>
+      </html>
+    `);
+
+  } catch (err) {
+
+    console.error("Error consultando boletos privados:", err);
+
+    res.status(500).send(
+      "No fue posible consultar tus boletos."
+    );
+
+  }
+});
+
+// ==========================================
+// DESCARGA DE BOLETOS
+// ==========================================
+
+app.get([
+    "/portal/tickets/:ticketId/download",
+    "/boletos/:token/:ticketId"
+  ],
+
+  (req, res, next) => {
+    if (req.params.token) return next();
+    return requireStudentPortal(req, res, next);
+  },
+
+  async (req, res) => {
+    try {
+
+      if (req.params.token) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      }
+
+      const studentId = req.params.token
+        ? await getPrivateTicketStudent(req.params.token)
+        : req.session.studentUser.student_id;
+
+      if (!studentId) {
+        return res.status(403).send(
+          "Descarga no autorizada o liga vencida."
+        );
+      }
+
 // ==========================================
 // BLOQUEAR DESCARGA SI EXISTE ADEUDO
 // ==========================================
