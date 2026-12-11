@@ -1,0 +1,248 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h3>Configuración de graduaciones</h3>
+    <p class="text-muted">
+      Personaliza la información de los boletos de graduación.
+    </p>
+  </div>
+  <a href="/settings" class="btn btn-outline-secondary">
+    Regresar
+  </a>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body">
+
+    <h5>Seleccionar ceremonia</h5>
+
+    <form method="get" action="/settings/graduation">
+
+      <div class="row g-3">
+
+        <div class="col-md-4">
+          <label class="form-label">Campus</label>
+          <select name="campus_id" class="form-select" required>
+            <option value="">Seleccionar campus</option>
+            <% campuses.forEach(c => { %>
+              <option value="<%= c.id %>"
+                <%= String(selection.campus_id) === String(c.id) ? 'selected' : '' %>>
+                <%= c.name %>
+              </option>
+            <% }) %>
+          </select>
+        </div>
+
+        <div class="col-md-4">
+          <label class="form-label">Periodo</label>
+          <select name="period_id" class="form-select" required>
+            <option value="">Seleccionar periodo</option>
+            <% periods.forEach(p => { %>
+              <option value="<%= p.id %>"
+                <%= String(selection.period_id) === String(p.id) ? 'selected' : '' %>>
+                <%= p.name %>
+              </option>
+            <% }) %>
+          </select>
+        </div>
+
+        <div class="col-md-4">
+          <label class="form-label">Año</label>
+          <select name="year_id" class="form-select" required>
+            <option value="">Seleccionar año</option>
+            <% years.forEach(y => { %>
+              <option value="<%= y.id %>"
+                <%= String(selection.year_id) === String(y.id) ? 'selected' : '' %>>
+                <%= y.year %>
+              </option>
+            <% }) %>
+          </select>
+        </div>
+
+      </div>
+
+      <button class="btn btn-primary mt-3">
+        Cargar configuración
+      </button>
+
+    </form>
+
+  </div>
+</div>
+
+<% if (config) { %>
+
+<form method="post"
+      action="/settings/graduation"
+      enctype="multipart/form-data">
+
+  <input type="hidden" name="campus_id" value="<%= selection.campus_id %>">
+  <input type="hidden" name="period_id" value="<%= selection.period_id %>">
+  <input type="hidden" name="year_id" value="<%= selection.year_id %>">
+
+  <div class="card mb-3">
+    <div class="card-body">
+
+      <h5>Información de la ceremonia</h5>
+
+      <div class="row g-3">
+
+        <div class="col-md-8">
+          <label class="form-label">Nombre de la ceremonia</label>
+          <input class="form-control" name="event_name"
+            maxlength="100"
+            value="<%= config.event_name || '' %>" required>
+        </div>
+
+        <div class="col-md-4">
+          <label class="form-label">Generación</label>
+          <input class="form-control" name="generation_label"
+            maxlength="40"
+            value="<%= config.generation_label || '' %>" required>
+        </div>
+
+        <div class="col-md-6">
+          <label class="form-label">Fecha de graduación</label>
+          <input type="date" class="form-control"
+            name="event_date"
+            value="<%= config.event_date || '' %>" required>
+        </div>
+
+        <div class="col-md-6">
+          <label class="form-label">Horario de la ceremonia</label>
+          <input type="time" class="form-control"
+            name="event_time"
+            value="<%= config.event_time || '' %>" required>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body">
+
+      <h5>Información del recinto</h5>
+
+      <div class="mb-3">
+        <label class="form-label">Nombre del lugar</label>
+        <input class="form-control" name="venue"
+          maxlength="120"
+          value="<%= config.venue || '' %>" required>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label">Dirección completa</label>
+        <textarea class="form-control"
+          name="address_line" rows="3"
+          maxlength="300" required><%= config.address_line || '' %></textarea>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label">Liga de Google Maps</label>
+        <input type="url" class="form-control"
+          name="map_url"
+          maxlength="1000"
+          placeholder="https://maps.google.com/..."
+          value="<%= config.map_url || '' %>">
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label">Fotografía del recinto</label>
+
+        <% if (config.photo_url) { %>
+          <div class="mb-3">
+            <img src="<%= config.photo_url %>"
+              class="img-fluid rounded"
+              style="max-height:250px;"
+              alt="Fotografía del recinto">
+          </div>
+
+          <div class="form-check mb-2">
+            <input type="checkbox" class="form-check-input"
+              name="remove_photo" value="1" id="remove_photo">
+            <label for="remove_photo" class="form-check-label">
+              Eliminar fotografía actual
+            </label>
+          </div>
+        <% } %>
+
+        <input type="file" class="form-control"
+          name="venue_photo"
+          accept="image/jpeg,image/png,image/webp">
+
+        <small class="text-muted">
+          Selecciona una imagen JPG, PNG o WEBP.
+        </small>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body">
+
+      <h5>Personalización del boleto</h5>
+
+      <div class="mb-3">
+        <label class="form-label">
+          Información del nombre del alumno
+        </label>
+
+        <select name="student_name_mode" class="form-select">
+
+          <option value="NONE"
+            <%= config.student_name_mode === 'NONE' ? 'selected' : '' %>>
+            No mostrar nombre
+          </option>
+
+          <option value="FIRST"
+            <%= config.student_name_mode === 'FIRST' ? 'selected' : '' %>>
+            Mostrar primer nombre
+          </option>
+
+          <option value="FULL"
+            <%= config.student_name_mode === 'FULL' ? 'selected' : '' %>>
+            Mostrar nombre completo
+          </option>
+
+        </select>
+      </div>
+
+      <div class="form-check mb-3">
+        <input type="checkbox"
+          class="form-check-input"
+          id="show_phone"
+          name="show_phone"
+          value="1"
+          <%= config.show_phone ? 'checked' : '' %>>
+
+        <label class="form-check-label" for="show_phone">
+          Mostrar teléfono del alumno
+        </label>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label">
+          Indicaciones para los invitados
+        </label>
+        <textarea class="form-control"
+          name="recommendation"
+          maxlength="500"
+          rows="4"><%= config.recommendation || '' %></textarea>
+      </div>
+
+      <div class="alert alert-info">
+        Los folios y códigos QR son generados automáticamente
+        por el sistema y no pueden modificarse.
+      </div>
+
+    </div>
+  </div>
+
+  <button type="submit" class="btn btn-success">
+    Guardar configuración
+  </button>
+
+</form>
+
+<% } %>
