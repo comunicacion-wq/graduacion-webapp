@@ -66,10 +66,34 @@
 </table>
 </div>
 
-<div class="d-flex gap-2">
-  <% if (user.role==='ADMIN') { %>
+<div class="d-flex gap-2 flex-wrap">
+
+  <% if (user.role === 'ADMIN') { %>
+
     <form method="post" action="/students/<%= student.id %>/resend-credentials" class="d-inline">
-      <button class="btn btn-outline-secondary">Reenviar credenciales</button>
+      <button class="btn btn-outline-secondary">
+        Reenviar credenciales
+      </button>
     </form>
+
+    <% if (
+      student.billing_active === true &&
+      student.graduation_active !== false &&
+      student.graduation_status !== 'REFUNDED' &&
+      totals.balance != null &&
+      Number(totals.balance) <= 0 &&
+      student.phone_e164 &&
+      student.phone_e164.trim()
+    ) { %>
+
+      <form method="post" action="/students/<%= student.id %>/send-tickets" class="d-inline">
+        <button type="submit" class="btn btn-success">
+          🎟️ Enviar boletos de graduación
+        </button>
+      </form>
+
+    <% } %>
+
   <% } %>
+
 </div>
