@@ -4158,6 +4158,348 @@ app.get("/settings", requireAuth, requireRole("ADMIN"), async (req,res) => {
 // AJUSTES - PAQUETES DE GRADUACION
 // ==========================================
 
+// ==========================================
+// CONFIGURACION DE CEREMONIAS DE GRADUACION
+// ==========================================
+
+async function ensureGraduationSettingsTable() {
+  await q(`
+    CREATE TABLE IF NOT EXISTS graduation_event_settings (
+      campus_id INTEGER NOT NULL REFERENCES campuses(id),
+      period_id INTEGER NOT NULL REFERENCES graduation_periods(id),
+      year_id INTEGER NOT NULL REFERENCES graduation_years(id),
+      event_name VARCHAR(100) NOT NULL,
+      generation_label VARCHAR(40) NOT NULL,
+      event_date DATE NOT NULL,
+      event_time TIME NOT NULL,
+      venue VARCHAR(120) NOT NULL,
+      address_line VARCHAR(300) NOT NULL,
+      map_url TEXT,
+      photo_url TEXT,
+      student_name_mode VARCHAR(10) DEFAULT 'NONE',
+      show_phone BOOLEAN DEFAULT false,
+      recommendation TEXT,
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      PRIMARY KEY (campus_id, period_id, year_id)
+    )
+  `);
+}
+
+async function getGraduationSettings(campusId, periodId, yearId) {
+  if (!campusId || !periodId || !yearId) return null;
+
+  await ensureGraduationSettingsTable();
+
+  const result = await q(`
+    SELECT *,
+      TO_CHAR(event_date, 'YYYY-MM-DD') AS event_date,
+      LEFT(event_time::text, 5) AS event_time
+    FROM graduation_event_settings
+    WHERE campus_id = $1
+      AND period_id = $2
+      AND year_id = $3
+  `, [campusId, periodId, yearId]);
+
+  return result.rows[0] || null;
+}
+
+function graduationSelectionId(value) {
+  const id = Number(value);
+  return Number.isInteger(id) &&
+    id > 0 && id <= 2147483647 ? id : null;
+}
+
+const graduationPhotoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1,
+    fields: 20
+  },
+  fileFilter: (req, file, cb) => {
+    const allowed = [
+      "image/jpeg",
+      "image/png",
+      "image/webp"
+    ];
+
+    if (!allowed.includes(file.mimetype)) {
+      return cb(new Error("Formato de imagen no permitido."));
+    }
+
+    cb(null, true);
+  }
+}).single("venue_photo");
+
+// ==========================================
+// MOSTRAR FORMULARIO DE CONFIGURACION
+// ==========================================
+
+app.get("/settings/graduation",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+    try {
+
+      await ensureGraduationSettingsTable();
+
+      const [campuses, periods, years] = await Promise.all([
+        q("SELECT id, name FROM campuses ORDER BY name"),
+        q("SELECT id, name FROM graduation_periods ORDER BY id"),
+        q("SELECT id, year FROM graduation_years ORDER BY year DESC")
+      ]);
+
+      const selection = {
+        campus_id: graduationSelectionId(req.query.campus_id),
+        period_id: graduationSelectionId(req.query.period_id),
+        year_id: graduationSelectionId(req.query.year_id)
+      };
+
+      let config = null;
+
+      const selectedCampus = campuses.rows.find(
+        c => Number(c.id) === selection.campus_id
+      );
+
+      const selectedPeriod = periods.rows.find(
+        p => Number(p.id) === selection.period_id
+      );
+
+      const selectedYear = years.rows.find(
+        y => Number(y.id) === selection.year_id
+      );
+
+      if (selectedCampus && selectedPeriod && selectedYear) {
+
+        config = await getGraduationSettings(
+          selection.campus_id,
+          selection.period_id,
+          selection.year_id
+        );
+
+        if (!config) {
+          config = {
+            event_name: `Graduación ITCC ${selectedYear.year}`,
+            generation_label: String(selectedYear.year),
+            event_date: "",
+            event_time: "",
+            venue: "",
+            address_line: "",
+            map_url: "",
+            photo_url: "",
+            student_name_mode: "NONE",
+            show_phone: false,
+            recommendation:
+              "Presenta tu boleto digital o impreso al ingresar."
+          };
+        }
+      }
+
+      const body = await new Promise((resolve, reject) => {
+        res.render("settings_graduation", {
+          campuses: campuses.rows,
+          periods: periods.rows,
+          years: years.rows,
+          selection,
+          config
+        }, (err, html) => err ? reject(err) : resolve(html));
+      });
+
+      render(req, res, "layout", {
+        title: "Configuración de graduaciones",
+        active: "settings",
+        body
+      });
+
+    } catch (err) {
+      console.error("Error en configuración de graduación:", err);
+      res.status(500).send("Error al cargar la configuración.");
+    }
+  }
+);
+
+// ==========================================
+// GUARDAR CONFIGURACION DE GRADUACION
+// ==========================================
+
+app.post("/settings/graduation",
+  requireAuth,
+  requireRole("ADMIN"),
+
+  (req, res, next) => {
+    graduationPhotoUpload(req, res, err => {
+      if (err) {
+        flash(req, "danger",
+          "Selecciona una imagen JPG, PNG o WEBP de máximo 5 MB.");
+        return res.redirect("/settings/graduation");
+      }
+      next();
+    });
+  },
+
+  async (req, res) => {
+    try {
+
+      await ensureGraduationSettingsTable();
+
+      const b = req.body;
+
+      const campusId = graduationSelectionId(b.campus_id);
+      const periodId = graduationSelectionId(b.period_id);
+      const yearId = graduationSelectionId(b.year_id);
+
+      if (!campusId || !periodId || !yearId) {
+        return res.status(400).send("Ceremonia no válida.");
+      }
+
+      const selectionCheck = await q(`
+        SELECT 1
+        FROM campuses c
+        CROSS JOIN graduation_periods p
+        CROSS JOIN graduation_years y
+        WHERE c.id = $1
+          AND p.id = $2
+          AND y.id = $3
+      `, [campusId, periodId, yearId]);
+
+      if (!selectionCheck.rows[0]) {
+        return res.status(400).send("Ceremonia no encontrada.");
+      }
+
+      const eventName = String(b.event_name || "").trim();
+      const generation = String(b.generation_label || "").trim();
+      const eventDate = String(b.event_date || "");
+      const eventTime = String(b.event_time || "");
+      const venue = String(b.venue || "").trim();
+      const address = String(b.address_line || "").trim();
+      const mapUrl = String(b.map_url || "").trim();
+      const recommendation = String(b.recommendation || "").trim();
+
+      const nameMode = ["NONE", "FIRST", "FULL"]
+        .includes(b.student_name_mode)
+        ? b.student_name_mode
+        : "NONE";
+
+      const showPhone = b.show_phone === "1";
+
+      if (
+        !eventName || eventName.length > 100 ||
+        !generation || generation.length > 40 ||
+        !venue || venue.length > 120 ||
+        !address || address.length > 300 ||
+        recommendation.length > 500 ||
+        mapUrl.length > 1000 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(eventDate) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)
+      ) {
+        return res.status(400).send("Revisa los datos de la ceremonia.");
+      }
+
+      if (mapUrl) {
+        try {
+          const url = new URL(mapUrl);
+          if (url.protocol !== "https:") throw new Error();
+        } catch {
+          return res.status(400).send("La liga de ubicación no es válida.");
+        }
+      }
+
+      let photoUrl = null;
+      let changePhoto = b.remove_photo === "1";
+
+      if (req.file) {
+
+        const uploaded = await new Promise((resolve, reject) => {
+          const stream = cloudinary.uploader.upload_stream({
+            folder: "graduaciones/recintos",
+            resource_type: "image",
+            allowed_formats: ["jpg", "jpeg", "png", "webp"]
+          }, (err, result) => {
+            if (err) return reject(err);
+            resolve(result);
+          });
+
+          stream.end(req.file.buffer);
+        });
+
+        photoUrl = uploaded.secure_url;
+        changePhoto = true;
+      }
+
+      await q(`
+        INSERT INTO graduation_event_settings (
+          campus_id,
+          period_id,
+          year_id,
+          event_name,
+          generation_label,
+          event_date,
+          event_time,
+          venue,
+          address_line,
+          map_url,
+          photo_url,
+          student_name_mode,
+          show_phone,
+          recommendation
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12, $13, $14
+        )
+        ON CONFLICT (campus_id, period_id, year_id)
+        DO UPDATE SET
+          event_name = EXCLUDED.event_name,
+          generation_label = EXCLUDED.generation_label,
+          event_date = EXCLUDED.event_date,
+          event_time = EXCLUDED.event_time,
+          venue = EXCLUDED.venue,
+          address_line = EXCLUDED.address_line,
+          map_url = EXCLUDED.map_url,
+          photo_url = CASE
+            WHEN $15::boolean THEN EXCLUDED.photo_url
+            ELSE graduation_event_settings.photo_url
+          END,
+          student_name_mode = EXCLUDED.student_name_mode,
+          show_phone = EXCLUDED.show_phone,
+          recommendation = EXCLUDED.recommendation,
+          updated_at = NOW()
+      `, [
+        campusId,
+        periodId,
+        yearId,
+        eventName,
+        generation,
+        eventDate,
+        eventTime,
+        venue,
+        address,
+        mapUrl || null,
+        photoUrl,
+        nameMode,
+        showPhone,
+        recommendation,
+        changePhoto
+      ]);
+
+      flash(req, "success",
+        "Configuración de graduación guardada correctamente.");
+
+      return res.redirect(
+        `/settings/graduation?campus_id=${campusId}&period_id=${periodId}&year_id=${yearId}`
+      );
+
+    } catch (err) {
+      console.error("Error guardando graduación:", err);
+      res.status(500).send("No fue posible guardar la configuración.");
+    }
+  }
+);
+
+// ==========================================
+// PAQUETES DE GRADUACION
+// ==========================================
+
 app.get("/settings/packages", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
     const result = await q(`
