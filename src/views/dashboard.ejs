@@ -32,33 +32,309 @@
   </div>
 </form>
 
-<div class="row g-3 mb-3">
-  <div class="col-12 col-md-3">
-    <div class="card"><div class="card-body">
-      <div class="text-muted small">Total alumnos</div>
-      <div class="fs-3"><%= metrics.total_students %></div>
-    </div></div>
+<%
+const registered = Number(metrics.total_students || 0);
+const billing = Number(metrics.billing_students || 0);
+const paid = Number(metrics.paid || 0);
+const arrears = Number(metrics.arrears || 0);
+
+const contracted = Number(metrics.total_contracted || 0);
+const applied = Number(metrics.total_applied || 0);
+
+const percentage = (value, total) =>
+  total > 0
+    ? Number((value / total * 100).toFixed(1))
+    : 0;
+
+const billingPct = percentage(billing, registered);
+const paidPct = percentage(paid, billing);
+const arrearsPct = percentage(arrears, billing);
+const collectionPct = percentage(applied, contracted);
+
+const money = value =>
+  Number(value || 0).toLocaleString("es-MX", {
+    style: "currency",
+    currency: "MXN"
+  });
+%>
+
+<style>
+
+  .dash-card {
+    border: 1px solid #e5e7eb;
+    border-radius: 14px;
+    height: 100%;
+  }
+
+  .dash-value {
+    font-size: 27px;
+    font-weight: 700;
+    margin: 8px 0;
+    overflow-wrap: anywhere;
+  }
+
+  .dash-donut {
+    width: 155px;
+    height: 155px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .dash-donut-center {
+    width: 112px;
+    height: 112px;
+    background: white;
+    border-radius: 50%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+</style>
+
+<div class="row g-3 mb-4">
+
+  <div class="col-6 col-xl">
+
+    <div class="card dash-card"
+      style="background:#edf5ff;">
+
+      <div class="card-body">
+
+        <div class="small text-muted">
+          Alumnos registrados
+        </div>
+
+        <div class="dash-value text-primary">
+          <%= registered %>
+        </div>
+
+        <small>Alumnos activos</small>
+
+      </div>
+
+    </div>
+
   </div>
-  <div class="col-12 col-md-3">
-    <div class="card"><div class="card-body">
-      <div class="text-muted small">Pagados</div>
-      <div class="fs-3"><%= metrics.paid %></div>
-    </div></div>
+
+  <div class="col-6 col-xl">
+
+    <div class="card dash-card"
+      style="background:#edf5ff;">
+
+      <div class="card-body">
+
+        <div class="small text-muted">
+          Cobranza activada
+        </div>
+
+        <div class="dash-value text-primary">
+          <%= billingPct %>%
+        </div>
+
+        <small>
+          <%= billing %> alumnos en cobranza
+        </small>
+
+      </div>
+
+    </div>
+
   </div>
-  <div class="col-12 col-md-3">
-    <div class="card"><div class="card-body">
-      <div class="text-muted small">Con adeudo</div>
-      <div class="fs-3"><%= metrics.arrears %></div>
-    </div></div>
+
+  <div class="col-6 col-xl">
+
+    <div class="card dash-card"
+      style="background:#ecf9f0;">
+
+      <div class="card-body">
+
+        <div class="small text-muted">
+          Paquetes liquidados
+        </div>
+
+        <div class="dash-value text-success">
+          <%= paidPct %>%
+        </div>
+
+        <small><%= paid %> alumnos</small>
+
+      </div>
+
+    </div>
+
   </div>
-  <div class="col-12 col-md-3">
-    <div class="card"><div class="card-body">
-      <div class="text-muted small">Saldo total por cobrar</div>
-      <div class="fs-3">$<%= Number(metrics.total_balance).toFixed(2) %></div>
-    </div></div>
+
+  <div class="col-6 col-xl">
+
+    <div class="card dash-card"
+      style="background:#fff3e7;">
+
+      <div class="card-body">
+
+        <div class="small text-muted">
+          Con adeudo
+        </div>
+
+        <div class="dash-value text-danger">
+          <%= arrearsPct %>%
+        </div>
+
+        <small><%= arrears %> alumnos</small>
+
+      </div>
+
+    </div>
+
   </div>
+
+  <div class="col-12 col-xl">
+
+    <div class="card dash-card">
+
+      <div class="card-body">
+
+        <div class="small text-muted">
+          Saldo por cobrar
+        </div>
+
+        <div class="dash-value text-primary">
+          <%= money(metrics.total_balance) %>
+        </div>
+
+        <small>Saldo pendiente</small>
+
+      </div>
+
+    </div>
+
+  </div>
+
 </div>
 
+<div class="row g-3 mb-4">
+
+  <div class="col-12 col-lg-6">
+
+    <div class="card dash-card">
+
+      <div class="card-body">
+
+        <h5>Estatus general de pagos</h5>
+
+        <div class="d-flex flex-wrap
+          align-items-center gap-4 mt-4">
+
+          <div class="dash-donut"
+            style="background:<%= billing > 0
+              ? 'conic-gradient(#198754 0% ' +
+                paidPct + '%, #f0a13b ' +
+                paidPct + '% 100%)'
+              : '#e5e7eb' %>;">
+
+            <div class="dash-donut-center">
+
+              <strong class="fs-3">
+                <%= billing %>
+              </strong>
+
+              <small>En cobranza</small>
+
+            </div>
+
+          </div>
+
+          <div>
+
+            <p class="text-success fw-bold">
+
+              <%= paidPct %>% Liquidados
+
+            </p>
+
+            <p><%= paid %> alumnos</p>
+
+            <p class="text-danger fw-bold">
+
+              <%= arrearsPct %>% Con adeudo
+
+            </p>
+
+            <p><%= arrears %> alumnos</p>
+
+          </div>
+
+        </div>
+
+      </div>
+
+    </div>
+
+  </div>
+
+  <div class="col-12 col-lg-6">
+
+    <div class="card dash-card">
+
+      <div class="card-body">
+
+        <h5>Avance de recaudación</h5>
+
+        <div class="display-5 fw-bold
+          text-success my-3">
+
+          <%= collectionPct %>%
+
+        </div>
+
+        <div class="progress mb-3"
+          style="height:16px;">
+
+          <div class="progress-bar bg-success"
+            style="width:<%= collectionPct %>%;">
+
+          </div>
+
+        </div>
+
+        <p class="mb-2">
+
+          Total contratado:
+
+          <strong><%= money(contracted) %></strong>
+
+        </p>
+
+        <p class="mb-2">
+
+          Total abonado:
+
+          <strong>
+            <%= money(metrics.total_collected) %>
+          </strong>
+
+        </p>
+
+        <p>
+
+          Pendiente por cobrar:
+
+          <strong class="text-danger">
+            <%= money(metrics.total_balance) %>
+          </strong>
+
+        </p>
+
+      </div>
+
+    </div>
+
+  </div>
+
+</div>
 <div class="d-flex gap-2 flex-wrap">
 
   <a
