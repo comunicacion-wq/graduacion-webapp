@@ -399,109 +399,136 @@ app.get("/", requireAuth, requireRole("ADMIN", "CAJERO"),
 
       const result = await q(`
 
-        WITH student_data AS (
+   const result = await q(`
 
-          SELECT
+  WITH student_data AS (
 
-            s.id,
+    SELECT
 
-            (
-              COALESCE(s.billing_active, false)
-              AND COALESCE(s.graduation_active, true)
-              AND COALESCE(s.graduation_status, 'ACTIVE')
-                <> 'REFUNDED'
-              AND p.id IS NOT NULL
-            ) AS in_billing,
+      s.id,
+      s.campus_id,
 
-            GREATEST(
-              0,
-              COALESCE(
-                s.contracted_package_price,
-                p.cost,
-                0
-              ) - COALESCE(s.discount_amount, 0)
-            ) AS total_due,
+      COALESCE(c.name, 'Sin campus asignado')
+        AS campus_name,
 
-            COALESCE(pay.total_paid, 0) AS total_paid
+      (
+        COALESCE(s.billing_active, false)
+        AND COALESCE(s.graduation_active, true)
+        AND COALESCE(s.graduation_status, 'ACTIVE')
+          <> 'REFUNDED'
+        AND p.id IS NOT NULL
+      ) AS in_billing,
 
-          FROM students s
+      GREATEST(
+        0,
+        COALESCE(
+          s.contracted_package_price,
+          p.cost,
+          0
+        ) - COALESCE(s.discount_amount, 0)
+      ) AS total_due,
 
-          LEFT JOIN packages p
-            ON p.id = s.package_id
+      COALESCE(pay.total_paid, 0) AS total_paid
 
-          LEFT JOIN (
+    FROM students s
 
-            SELECT
-              student_id,
-              SUM(amount) AS total_paid
+    LEFT JOIN campuses c
+      ON c.id = s.campus_id
 
-            FROM payments
+    LEFT JOIN packages p
+      ON p.id = s.package_id
 
-            WHERE status = 'CONFIRMED'
+    LEFT JOIN (
 
-            GROUP BY student_id
+      SELECT
+        student_id,
+        SUM(amount) AS total_paid
 
-          ) pay ON pay.student_id = s.id
+      FROM payments
 
-          ${where}
-          ${extraScope}
+      WHERE status = 'CONFIRMED'
 
+      GROUP BY student_id
+
+    ) pay ON pay.student_id = s.id
+
+    ${where}
+    ${extraScope}
+
+  )
+
+  SELECT
+
+    GROUPING(campus_id)::int AS is_total,
+
+    campus_id,
+    campus_name,
+
+    COUNT(*)::int AS total_students,
+
+    COUNT(*) FILTER (
+      WHERE in_billing
+    )::int AS billing_students,
+
+    COUNT(*) FILTER (
+      WHERE in_billing
+        AND total_paid >= total_due
+    )::int AS paid,
+
+    COUNT(*) FILTER (
+      WHERE in_billing
+        AND total_paid < total_due
+    )::int AS arrears,
+
+    COALESCE(
+      SUM(total_due) FILTER (
+        WHERE in_billing
+      ), 0
+    ) AS total_contracted,
+
+    COALESCE(
+      SUM(total_paid) FILTER (
+        WHERE in_billing
+      ), 0
+    ) AS total_collected,
+
+    COALESCE(
+      SUM(
+        LEAST(
+          total_due,
+          GREATEST(0, total_paid)
         )
+      ) FILTER (
+        WHERE in_billing
+      ), 0
+    ) AS total_applied,
 
-        SELECT
+    COALESCE(
+      SUM(
+        GREATEST(0, total_due - total_paid)
+      ) FILTER (
+        WHERE in_billing
+      ), 0
+    ) AS total_balance
 
-          COUNT(*)::int AS total_students,
+  FROM student_data
 
-          COUNT(*) FILTER (
-            WHERE in_billing
-          )::int AS billing_students,
+  GROUP BY GROUPING SETS (
+    (),
+    (campus_id, campus_name)
+  )
 
-          COUNT(*) FILTER (
-            WHERE in_billing
-              AND total_paid >= total_due
-          )::int AS paid,
+  ORDER BY is_total DESC, campus_name ASC
 
-          COUNT(*) FILTER (
-            WHERE in_billing
-              AND total_paid < total_due
-          )::int AS arrears,
+`, params);
 
-          COALESCE(
-            SUM(total_due) FILTER (
-              WHERE in_billing
-            ), 0
-          ) AS total_contracted,
+const metrics = result.rows.find(
+  row => Number(row.is_total) === 1
+);
 
-          COALESCE(
-            SUM(total_paid) FILTER (
-              WHERE in_billing
-            ), 0
-          ) AS total_collected,
-
-          COALESCE(
-            SUM(
-              LEAST(
-                total_due,
-                GREATEST(0, total_paid)
-              )
-            ) FILTER (
-              WHERE in_billing
-            ), 0
-          ) AS total_applied,
-
-          COALESCE(
-            SUM(
-              GREATEST(0, total_due - total_paid)
-            ) FILTER (
-              WHERE in_billing
-            ), 0
-          ) AS total_balance
-
-        FROM student_data
-
-      `, params);
-
-      const metrics = result.rows[0];
+const campusMetrics = result.rows.filter(
+  row => Number(row.is_total) === 0
+);
 
       const campuses = user.role === "CAJERO"
         ? cats.campuses.filter(c =>
@@ -513,14 +540,15 @@ app.get("/", requireAuth, requireRole("ADMIN", "CAJERO"),
 
       const body = await new Promise((resolve, reject) => {
 
-        res.render("dashboard", {
+    res.render("dashboard", {
 
-          ...cats,
-          campuses,
-          filters,
-          metrics
+  ...cats,
+  campuses,
+  filters,
+  metrics,
+  campusMetrics
 
-        }, (err, html) => {
+}, (err, html) => {
 
           err ? reject(err) : resolve(html);
 
