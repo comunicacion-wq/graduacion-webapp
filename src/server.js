@@ -4647,14 +4647,90 @@ app.get("/settings/packages", requireAuth, requireRole("ADMIN"), async (req, res
     const body = `
       <h3>Paquetes de graduacion</h3>
 
-      <p class="text-muted">
-        Administra los precios de los paquetes de graduacion.
-      </p>
+<p class="text-muted">
+  Administra los paquetes y precios de graduación.
+</p>
 
-      <a href="/settings"
-        class="btn btn-outline-secondary mb-3">
-        Regresar
-      </a>
+<a href="/settings"
+  class="btn btn-outline-secondary mb-3">
+  Regresar
+</a>
+
+<details class="card mb-3">
+
+  <summary class="btn btn-success">
+    + Nuevo paquete
+  </summary>
+
+  <div class="card-body">
+
+    <form method="post"
+      action="/settings/packages/new">
+
+      <h5>Registrar nuevo paquete</h5>
+
+      <div class="row g-3">
+
+        <div class="col-md-6">
+
+          <label class="form-label">
+            Nombre del paquete
+          </label>
+
+          <input type="text"
+            name="name"
+            class="form-control"
+            placeholder="Ejemplo: Paquete 3"
+            maxlength="100"
+            required>
+
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">
+            Precio del paquete
+          </label>
+
+          <input type="number"
+            name="cost"
+            class="form-control"
+            placeholder="0.00"
+            min="0.01"
+            max="99999999.99"
+            step="0.01"
+            required>
+
+        </div>
+
+      </div>
+
+      <div class="form-check mt-3">
+
+        <input type="checkbox"
+          class="form-check-input"
+          name="active"
+          id="new_package_active"
+          value="1"
+          checked>
+
+        <label class="form-check-label"
+          for="new_package_active">
+          Paquete activo
+        </label>
+
+      </div>
+
+      <button type="submit"
+        class="btn btn-success mt-3">
+        Guardar nuevo paquete
+      </button>
+
+    </form>
+
+  </div>
+
+</details>
 
       <div class="card">
         <div class="card-body">
@@ -4836,6 +4912,126 @@ app.post("/settings/packages/:id/price",
       if (client) client.release();
 
     }
+  }
+);
+
+// ==========================================
+// CREAR NUEVO PAQUETE DE GRADUACION
+// ==========================================
+
+app.post("/settings/packages/new",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    const name = String(req.body.name || "").trim();
+    const cost = String(req.body.cost || "").trim();
+    const active = req.body.active === "1";
+
+    if (
+      !name ||
+      name.length > 100 ||
+      !/^\d{1,8}(\.\d{1,2})?$/.test(cost) ||
+      Number(cost) <= 0
+    ) {
+
+      flash(req, "danger",
+        "Ingresa un nombre y un precio válido.");
+
+      return res.redirect("/settings/packages");
+
+    }
+
+    let client;
+
+    try {
+
+      const { pool } = await import("./db.js");
+
+      client = await pool.connect();
+
+      await client.query("BEGIN");
+
+      const result = await client.query(`
+        INSERT INTO packages (
+          name,
+          cost,
+          active
+        )
+        SELECT $1::text, $2::numeric, $3::boolean
+        WHERE NOT EXISTS (
+          SELECT 1
+          FROM packages
+          WHERE LOWER(name) = LOWER($1)
+        )
+        ON CONFLICT (name) DO NOTHING
+        RETURNING id, name, cost
+      `, [
+        name,
+        cost,
+        active
+      ]);
+
+      if (!result.rows[0]) {
+
+        await client.query("ROLLBACK");
+
+        flash(req, "warning",
+          "Ya existe un paquete con ese nombre.");
+
+        return res.redirect("/settings/packages");
+
+      }
+
+      const newPackage = result.rows[0];
+
+      await client.query(`
+        INSERT INTO audit_log (
+          actor_user_id,
+          action,
+          entity,
+          entity_id,
+          details
+        )
+        VALUES ($1, $2, $3, $4, $5)
+      `, [
+        req.session.user.id,
+        "CREATE_PACKAGE",
+        "PACKAGE",
+        newPackage.id,
+        {
+          name,
+          cost,
+          active
+        }
+      ]);
+
+      await client.query("COMMIT");
+
+      flash(req, "success",
+        "Nuevo paquete registrado correctamente.");
+
+      return res.redirect("/settings/packages");
+
+    } catch (err) {
+
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+
+      console.error("Error creando paquete:", err);
+
+      flash(req, "danger",
+        "No fue posible registrar el paquete.");
+
+      return res.redirect("/settings/packages");
+
+    } finally {
+
+      if (client) client.release();
+
+    }
+
   }
 );
 
