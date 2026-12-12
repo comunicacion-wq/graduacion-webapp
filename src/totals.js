@@ -7,9 +7,9 @@ export async function getStudentTotals(studentId) {
       sh.name as shift_name,
       gp.name as period_name,
       gy.year as grad_year,
-      ca.name as career_name,
-      p.name as package_name,
-      p.cost as package_cost
+ca.name as career_name,
+p.name as package_name,
+COALESCE(s.contracted_package_price, p.cost) as package_cost
     FROM students s
     LEFT JOIN campuses c ON c.id = s.campus_id
     LEFT JOIN shifts sh ON sh.id = s.shift_id
