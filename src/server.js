@@ -5035,6 +5035,456 @@ app.post("/settings/packages/new",
   }
 );
 
+// ==========================================
+// MANTENIMIENTO POR PERIODO Y ANIO
+// ==========================================
+
+app.get("/settings/maintenance",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    try {
+
+      const [periods, years] = await Promise.all([
+        q("SELECT id, name FROM graduation_periods ORDER BY id"),
+        q("SELECT id, year FROM graduation_years ORDER BY year DESC")
+      ]);
+
+      const periodId = String(req.query.period_id || "");
+      const yearId = String(req.query.year_id || "");
+
+      const escapeHtml = value => String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+      const period = periods.rows.find(
+        p => String(p.id) === periodId
+      );
+
+      const year = years.rows.find(
+        y => String(y.id) === yearId
+      );
+
+      const periodOptions = periods.rows.map(p => `
+        <option value="${p.id}"
+          ${String(p.id) === periodId ? "selected" : ""}>
+          ${escapeHtml(p.name)}
+        </option>
+      `).join("");
+
+      const yearOptions = years.rows.map(y => `
+        <option value="${y.id}"
+          ${String(y.id) === yearId ? "selected" : ""}>
+          ${y.year}
+        </option>
+      `).join("");
+
+      let summary = "";
+
+      if (period && year) {
+
+        const result = await q(`
+          WITH selected_students AS (
+            SELECT id
+            FROM students
+            WHERE period_id = $1
+              AND year_id = $2
+          ),
+          selected_tickets AS (
+            SELECT id
+            FROM graduation_tickets
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )
+          )
+
+          SELECT
+
+          (SELECT COUNT(*)
+            FROM selected_students) AS students,
+
+          (SELECT COUNT(*)
+            FROM student_accounts
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS accounts,
+
+          (SELECT COUNT(*)
+            FROM users
+            WHERE role = 'STUDENT'
+              AND id IN (
+                SELECT user_id
+                FROM student_accounts
+                WHERE student_id IN (
+                  SELECT id FROM selected_students
+                )
+              )) AS users,
+
+          (SELECT COUNT(*)
+            FROM payments
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS payments,
+
+          (SELECT COUNT(*)
+            FROM expenses
+            WHERE period_id = $1
+              AND year_id = $2) AS expenses,
+
+          (SELECT COUNT(*)
+            FROM graduation_refunds
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS refunds,
+
+          (SELECT COUNT(*)
+            FROM extra_ticket_sales
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS extras,
+
+          (SELECT COUNT(*)
+            FROM selected_tickets) AS tickets,
+
+          (SELECT COUNT(*)
+            FROM graduation_ticket_logs
+            WHERE ticket_id IN (
+              SELECT id FROM selected_tickets
+            )) AS ticket_logs,
+
+          (SELECT COUNT(*)
+            FROM change_requests
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS requests,
+
+          (SELECT COUNT(*)
+            FROM message_log
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS messages,
+
+          (SELECT COUNT(*)
+            FROM graduation_download_links
+            WHERE student_id IN (
+              SELECT id FROM selected_students
+            )) AS links
+
+        `, [periodId, yearId]);
+
+        const d = result.rows[0];
+
+        const items = [
+
+          ["students", "Alumnos registrados",
+            Number(d.students)],
+
+          ["users", "Usuarios y cuentas de alumnos",
+            Number(d.users) + Number(d.accounts)],
+
+          ["payments", "Pagos y abonos",
+            Number(d.payments)],
+
+          ["expenses", "Gastos y egresos",
+            Number(d.expenses)],
+
+          ["refunds", "Devoluciones",
+            Number(d.refunds)],
+
+          ["extras", "Ventas de boletos adicionales",
+            Number(d.extras)],
+
+          ["tickets", "Boletos y registros de escaneo",
+            Number(d.tickets) + Number(d.ticket_logs)],
+
+          ["requests", "Solicitudes administrativas",
+            Number(d.requests)],
+
+          ["messages", "Historial de mensajes",
+            Number(d.messages)],
+
+          ["links", "Ligas privadas de descarga",
+            Number(d.links)]
+
+        ];
+
+        const allowed = items.map(i => i[0]);
+
+        const received = Array.isArray(req.query.items)
+          ? req.query.items
+          : req.query.items
+            ? [req.query.items]
+            : [];
+
+        const selected = new Set(
+          received.filter(i => allowed.includes(i))
+        );
+
+        if (req.query.select_all === "1") {
+          allowed.forEach(i => selected.add(i));
+        }
+
+        if (req.query.clear === "1") {
+          selected.clear();
+        }
+
+        if (selected.has("students")) {
+
+          allowed
+            .filter(i => i !== "expenses")
+            .forEach(i => selected.add(i));
+
+        }
+
+        if (selected.has("tickets") ||
+            selected.has("extras")) {
+
+          selected.add("tickets");
+          selected.add("extras");
+          selected.add("links");
+
+        }
+
+        const selectedTotal = items
+          .filter(i => selected.has(i[0]))
+          .reduce((sum, i) => sum + i[2], 0);
+
+        summary = `
+
+          <div class="card mt-3">
+            <div class="card-body">
+
+              <h5>Seleccionar información</h5>
+
+              <p>
+                ${escapeHtml(period.name)}
+                / ${year.year}
+              </p>
+
+              <form method="get"
+                action="/settings/maintenance">
+
+                <input type="hidden"
+                  name="period_id"
+                  value="${period.id}">
+
+                <input type="hidden"
+                  name="year_id"
+                  value="${year.id}">
+
+                <button type="submit"
+                  name="select_all"
+                  value="1"
+                  class="btn btn-primary mb-3">
+
+                  Seleccionar todo
+
+                </button>
+
+                <button type="submit"
+                  name="clear"
+                  value="1"
+                  class="btn btn-outline-secondary mb-3">
+
+                  Quitar selección
+
+                </button>
+
+                <table class="table table-bordered align-middle">
+
+                  <thead class="table-light">
+                    <tr>
+                      <th>Seleccionar</th>
+                      <th>Información</th>
+                      <th>Registros</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+
+                    ${items.map(i => `
+
+                      <tr>
+
+                        <td>
+
+                          <input type="checkbox"
+                            class="form-check-input"
+                            name="items"
+                            value="${i[0]}"
+                            id="maintenance_${i[0]}"
+                            ${selected.has(i[0])
+                              ? "checked" : ""}>
+
+                        </td>
+
+                        <td>
+
+                          <label for="maintenance_${i[0]}">
+                            ${i[1]}
+                          </label>
+
+                        </td>
+
+                        <td>${i[2]}</td>
+
+                      </tr>
+
+                    `).join("")}
+
+                  </tbody>
+
+                </table>
+
+                <div class="small text-muted mb-3">
+                  Usuarios de alumnos: ${Number(d.users)}.
+                  Cuentas vinculadas: ${Number(d.accounts)}.
+                  Boletos: ${Number(d.tickets)}.
+                  Registros de escaneo: ${Number(d.ticket_logs)}.
+                </div>
+
+                <button type="submit"
+                  class="btn btn-outline-primary mb-3">
+
+                  Revisar selección
+
+                </button>
+
+                <div class="alert alert-info">
+
+                  Apartados seleccionados:
+                  <strong>${selected.size}</strong>
+
+                  <br>
+
+                  Registros seleccionados:
+                  <strong>${selectedTotal}</strong>
+
+                </div>
+
+                <div class="alert alert-warning">
+
+                  Si seleccionas alumnos, también se
+                  incluirán sus registros vinculados.
+
+                  Los gastos se seleccionan por separado.
+
+                  Los boletos, sus ventas adicionales,
+                  escaneos y ligas se revisan en conjunto.
+
+                  <br><br>
+
+                  Esta pantalla solo prepara la selección.
+                  No elimina información.
+
+                </div>
+
+              </form>
+
+            </div>
+          </div>
+        `;
+
+      }
+
+      const body = `
+
+        <h3>Mantenimiento del sistema</h3>
+
+        <p class="text-muted">
+          Limpieza de registros por periodo y año.
+        </p>
+
+        <a href="/settings"
+          class="btn btn-outline-secondary mb-3">
+          Regresar
+        </a>
+
+        <div class="card">
+          <div class="card-body">
+
+            <form method="get"
+              action="/settings/maintenance">
+
+              <div class="row g-3">
+
+                <div class="col-md-6">
+
+                  <label>Periodo</label>
+
+                  <select name="period_id"
+                    class="form-select" required>
+
+                    <option value="">
+                      Seleccionar periodo
+                    </option>
+
+                    ${periodOptions}
+
+                  </select>
+
+                </div>
+
+                <div class="col-md-6">
+
+                  <label>Año</label>
+
+                  <select name="year_id"
+                    class="form-select" required>
+
+                    <option value="">
+                      Seleccionar año
+                    </option>
+
+                    ${yearOptions}
+
+                  </select>
+
+                </div>
+
+              </div>
+
+              <button type="submit"
+                class="btn btn-primary mt-3">
+
+                Consultar registros
+
+              </button>
+
+            </form>
+
+          </div>
+        </div>
+
+        ${summary}
+
+      `;
+
+      render(req, res, "layout", {
+        title: "Mantenimiento del sistema",
+        active: "settings",
+        body
+      });
+
+    } catch (err) {
+
+      console.error(
+        "Error en mantenimiento:", err
+      );
+
+      res.status(500).send(
+        "No fue posible consultar los registros."
+      );
+
+    }
+
+  }
+);
+
 // Careers settings
 app.get("/settings/careers", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const r = await q(`SELECT * FROM careers ORDER BY active DESC, name ASC`);
