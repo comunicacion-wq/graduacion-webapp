@@ -375,3 +375,273 @@ const money = value =>
   </form>
 
 </div>
+<%
+
+const campusRows = campusMetrics.slice();
+
+campuses.forEach(c => {
+
+  const matchesFilter =
+    !filters.campus_id ||
+    String(c.id) === String(filters.campus_id);
+
+  const exists = campusRows.some(
+    row => String(row.campus_id) === String(c.id)
+  );
+
+  if (matchesFilter && !exists) {
+
+    campusRows.push({
+
+      campus_id: c.id,
+      campus_name: c.name,
+      total_students: 0,
+      billing_students: 0,
+      paid: 0,
+      arrears: 0,
+      total_balance: 0,
+      total_collected: 0
+
+    });
+
+  }
+
+});
+
+campusRows.sort((a, b) =>
+
+  Number(b.total_students) -
+  Number(a.total_students) ||
+
+  String(a.campus_name).localeCompare(
+    String(b.campus_name), "es"
+  )
+
+);
+
+%>
+
+<div class="card dash-card mt-4 mb-4">
+
+  <div class="card-body">
+
+    <h5>Alumnos registrados por campus</h5>
+
+    <p class="text-muted small">
+
+      Distribución porcentual de alumnos
+      registrados en cada plantel.
+
+    </p>
+
+    <% campusRows.forEach(c => { %>
+
+      <%
+
+      const campusPct = percentage(
+        Number(c.total_students),
+        registered
+      );
+
+      %>
+
+      <div class="mb-4">
+
+        <div class="d-flex
+          justify-content-between
+          align-items-center mb-2">
+
+          <strong><%= c.campus_name %></strong>
+
+          <span>
+
+            <%= c.total_students %> alumnos
+
+            |
+
+            <strong class="text-primary">
+              <%= campusPct %>%
+            </strong>
+
+          </span>
+
+        </div>
+
+        <div class="progress"
+          style="height:14px;">
+
+          <div class="progress-bar bg-primary"
+            style="width:<%= campusPct %>%;">
+
+          </div>
+
+        </div>
+
+      </div>
+
+    <% }) %>
+
+    <% if (!campusRows.length) { %>
+
+      <p class="text-muted">
+        No hay campus disponibles.
+      </p>
+
+    <% } %>
+
+  </div>
+
+</div>
+
+<div class="card dash-card mb-4">
+
+  <div class="card-body">
+
+    <h5>Resumen de cobranza por campus</h5>
+
+    <p class="text-muted small">
+
+      Indicadores financieros de cada plantel.
+
+    </p>
+
+    <div class="table-responsive">
+
+      <table class="table table-hover align-middle">
+
+        <thead class="table-light">
+
+          <tr>
+
+            <th>Campus</th>
+            <th>Alumnos</th>
+            <th>En cobranza</th>
+            <th>Liquidados</th>
+            <th>Con adeudo</th>
+            <th>Recaudado</th>
+            <th>Saldo pendiente</th>
+
+          </tr>
+
+        </thead>
+
+        <tbody>
+
+          <% campusRows.forEach(c => { %>
+
+            <tr>
+
+              <td>
+
+                <strong>
+                  <%= c.campus_name %>
+                </strong>
+
+              </td>
+
+              <td><%= c.total_students %></td>
+
+              <td>
+
+                <strong>
+                  <%= c.billing_students %>
+                </strong>
+
+                <div class="small text-muted">
+
+                  <%= percentage(
+                    Number(c.billing_students),
+                    Number(c.total_students)
+                  ) %>%
+
+                </div>
+
+              </td>
+
+              <td class="text-success">
+
+                <strong>
+
+                  <%= percentage(
+                    Number(c.paid),
+                    Number(c.billing_students)
+                  ) %>%
+
+                </strong>
+
+                <div class="small">
+
+                  <%= c.paid %> alumnos
+
+                </div>
+
+              </td>
+
+              <td class="text-danger">
+
+                <strong>
+
+                  <%= percentage(
+                    Number(c.arrears),
+                    Number(c.billing_students)
+                  ) %>%
+
+                </strong>
+
+                <div class="small">
+
+                  <%= c.arrears %> alumnos
+
+                </div>
+
+              </td>
+
+              <td class="text-success">
+
+                <%= money(c.total_collected) %>
+
+              </td>
+
+              <td class="text-danger">
+
+                <strong>
+                  <%= money(c.total_balance) %>
+                </strong>
+
+              </td>
+
+            </tr>
+
+          <% }) %>
+
+        </tbody>
+
+        <tfoot class="table-primary">
+
+          <tr>
+
+            <th>Total general</th>
+            <th><%= registered %></th>
+            <th><%= billing %></th>
+            <th><%= paidPct %>%</th>
+            <th><%= arrearsPct %>%</th>
+
+            <th>
+              <%= money(metrics.total_collected) %>
+            </th>
+
+            <th>
+              <%= money(metrics.total_balance) %>
+            </th>
+
+          </tr>
+
+        </tfoot>
+
+      </table>
+
+    </div>
+
+  </div>
+
+</div>
