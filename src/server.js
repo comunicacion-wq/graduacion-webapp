@@ -7956,7 +7956,7 @@ const eventInfo = {
 
       const doc =
         new PDFDocument({
-          size: [543, 724],
+        size: [543, 1000],
           margin: 0
         });
 
@@ -8103,24 +8103,113 @@ doc
 
 
 // ==========================================
-// DIRECCIÓN
+// DIRECCION Y DATOS ADICIONALES
 // ==========================================
 
 doc
   .fillColor("#17003E")
   .font("Helvetica")
-  .fontSize(6.5)
-  .text(
-    eventInfo.address_line,
-    88,
-    690,
-    {
-      width: 175,
-      height: 24,
-      align: "left",
-      lineGap: 0
-    }
+  .fontSize(7)
+  .text("Ver informacion inferior", 88, 708, {
+    width: 175,
+    height: 12
+  });
+
+doc.rect(0, 724, 543, 276)
+  .fill("#F5F2FA");
+
+doc.rect(25, 738, 493, 242)
+  .fill("#FFFFFF");
+
+doc
+  .fillColor("#482080")
+  .font("Helvetica-Bold")
+  .fontSize(15)
+  .text("Informacion adicional", 40, 752);
+
+let detailY = 778;
+
+function writeTicketDetail(label, value, maxHeight) {
+
+  if (!value) return;
+
+  doc
+    .fillColor("#17003E")
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .text(label, 40, detailY, {
+      width: 463
+    });
+
+  detailY += 13;
+
+  const cleanValue = String(value).trim();
+
+  doc.font("Helvetica").fontSize(9);
+
+  const textHeight = Math.min(
+    doc.heightOfString(cleanValue, {
+      width: 463
+    }),
+    maxHeight
   );
+
+  doc.text(cleanValue, 40, detailY, {
+    width: 463,
+    height: maxHeight,
+    ellipsis: true
+  });
+
+  detailY += textHeight + 6;
+}
+
+if (eventInfo.student_name_mode === "FULL") {
+  writeTicketDetail(
+    "Nombre del alumno",
+    ticket.student_name,
+    24
+  );
+}
+
+if (eventInfo.student_name_mode === "FIRST") {
+  writeTicketDetail(
+    "Nombre del alumno",
+    String(ticket.student_name || "").trim().split(/\s+/)[0],
+    14
+  );
+}
+
+if (eventInfo.show_phone) {
+  writeTicketDetail(
+    "Telefono",
+    ticket.phone_e164,
+    14
+  );
+}
+
+writeTicketDetail(
+  "Direccion del recinto",
+  eventInfo.address_line,
+  38
+);
+
+writeTicketDetail(
+  "Indicaciones para invitados",
+  eventInfo.recommendation,
+  55
+);
+
+if (eventInfo.map_url) {
+  doc
+    .fillColor("#482080")
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .text("Consultar ubicacion en Google Maps", 40, detailY, {
+      link: eventInfo.map_url,
+      underline: true,
+      width: 463
+    });
+}
 
 
 // ==========================================
