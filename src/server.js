@@ -8103,15 +8103,56 @@ const eventInfo = {
           "boleto-graduacion-base.jpg"
         );
 
-      doc.image(
-        ticketTemplatePath,
-        0,
-        0,
-        {
-          width: 543,
-          height: 724
-        }
-      );
+    doc.image(
+  ticketTemplatePath,
+  0,
+  0,
+  {
+    width: 543,
+    height: 724
+  }
+);
+
+// ==========================================
+// GENERACION EDITABLE DESDE AJUSTES
+// ==========================================
+
+const generationText = "GENERACIÓN " +
+  String(eventInfo.generation_label || "")
+    .replace(/^generaci[oó]n\s*/i, "")
+    .trim()
+    .toUpperCase();
+
+doc.save();
+
+doc.roundedRect(43, 217, 298, 24, 3)
+  .fill("#10064F");
+
+doc.fillColor("#FFCC00")
+  .font("Helvetica");
+
+let generationFontSize = 15;
+
+doc.fontSize(generationFontSize);
+
+while (
+  doc.widthOfString(generationText, {
+    characterSpacing: 1
+  }) > 282 &&
+  generationFontSize > 8
+) {
+  generationFontSize--;
+  doc.fontSize(generationFontSize);
+}
+
+doc.text(generationText, 50, 222, {
+  width: 282,
+  height: 18,
+  characterSpacing: 1,
+  ellipsis: true
+});
+
+doc.restore();
 
 
       // ==========================================
