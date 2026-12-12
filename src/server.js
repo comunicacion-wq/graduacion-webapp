@@ -369,21 +369,185 @@ app.get("/logout", requireAuth, async (req,res) => {
   req.session.destroy(() => res.redirect("/login"));
 });
 
-// Dashboard
-app.get("/", requireAuth, async (req,res) => {
-  const filters = {
-    campus_id: req.query.campus_id || "",
-    period_id: req.query.period_id || "",
-    year_id: req.query.year_id || ""
-  };
-  const cats = await catalogs();
-  const metrics = await computeMetrics(filters, req.session.user);
+// ==========================================
+// DASHBOARD GENERAL DE GRADUACIONES
+// ==========================================
 
-  const body = await new Promise((resolve, reject) => {
-    res.render("dashboard", { ...cats, filters, metrics }, (err, html) => err ? reject(err) : resolve(html));
-  });
-  render(req,res,"layout", { title:"Dashboard", active:"dashboard", body });
-});
+app.get("/", requireAuth, requireRole("ADMIN", "CAJERO"),
+  async (req, res) => {
+
+    try {
+
+      const filters = {
+        campus_id: req.query.campus_id || "",
+        period_id: req.query.period_id || "",
+        year_id: req.query.year_id || ""
+      };
+
+      const cats = await catalogs();
+
+      const user = req.session.user;
+
+      const { where, params } =
+        studentQueryWhere(filters, user);
+
+      const extraScope =
+        user.role === "CAJERO" &&
+        !(user.campuses || []).length
+          ? "AND FALSE"
+          : "";
+
+      const result = await q(`
+
+        WITH student_data AS (
+
+          SELECT
+
+            s.id,
+
+            (
+              COALESCE(s.billing_active, false)
+              AND COALESCE(s.graduation_active, true)
+              AND COALESCE(s.graduation_status, 'ACTIVE')
+                <> 'REFUNDED'
+              AND p.id IS NOT NULL
+            ) AS in_billing,
+
+            GREATEST(
+              0,
+              COALESCE(
+                s.contracted_package_price,
+                p.cost,
+                0
+              ) - COALESCE(s.discount_amount, 0)
+            ) AS total_due,
+
+            COALESCE(pay.total_paid, 0) AS total_paid
+
+          FROM students s
+
+          LEFT JOIN packages p
+            ON p.id = s.package_id
+
+          LEFT JOIN (
+
+            SELECT
+              student_id,
+              SUM(amount) AS total_paid
+
+            FROM payments
+
+            WHERE status = 'CONFIRMED'
+
+            GROUP BY student_id
+
+          ) pay ON pay.student_id = s.id
+
+          ${where}
+          ${extraScope}
+
+        )
+
+        SELECT
+
+          COUNT(*)::int AS total_students,
+
+          COUNT(*) FILTER (
+            WHERE in_billing
+          )::int AS billing_students,
+
+          COUNT(*) FILTER (
+            WHERE in_billing
+              AND total_paid >= total_due
+          )::int AS paid,
+
+          COUNT(*) FILTER (
+            WHERE in_billing
+              AND total_paid < total_due
+          )::int AS arrears,
+
+          COALESCE(
+            SUM(total_due) FILTER (
+              WHERE in_billing
+            ), 0
+          ) AS total_contracted,
+
+          COALESCE(
+            SUM(total_paid) FILTER (
+              WHERE in_billing
+            ), 0
+          ) AS total_collected,
+
+          COALESCE(
+            SUM(
+              LEAST(
+                total_due,
+                GREATEST(0, total_paid)
+              )
+            ) FILTER (
+              WHERE in_billing
+            ), 0
+          ) AS total_applied,
+
+          COALESCE(
+            SUM(
+              GREATEST(0, total_due - total_paid)
+            ) FILTER (
+              WHERE in_billing
+            ), 0
+          ) AS total_balance
+
+        FROM student_data
+
+      `, params);
+
+      const metrics = result.rows[0];
+
+      const campuses = user.role === "CAJERO"
+        ? cats.campuses.filter(c =>
+            (user.campuses || [])
+              .map(Number)
+              .includes(Number(c.id))
+          )
+        : cats.campuses;
+
+      const body = await new Promise((resolve, reject) => {
+
+        res.render("dashboard", {
+
+          ...cats,
+          campuses,
+          filters,
+          metrics
+
+        }, (err, html) => {
+
+          err ? reject(err) : resolve(html);
+
+        });
+
+      });
+
+      render(req, res, "layout", {
+
+        title: "Dashboard",
+        active: "dashboard",
+        body
+
+      });
+
+    } catch (err) {
+
+      console.error("Error en Dashboard:", err);
+
+      res.status(500).send(
+        "No fue posible consultar el Dashboard."
+      );
+
+    }
+
+  }
+);
 app.get("/reports/packages", requireAuth, async (req, res) => {
   try {
 
