@@ -6441,17 +6441,8 @@ function canDeleteSettingsUser(user, filters, adminId) {
     return false;
   }
 
-  if (user.role === "STUDENT") {
-    return true;
-  }
-
-  return (
-    filters.scope === "global" &&
-    !filters.period_id &&
-    !filters.year_id &&
-    !user.student_id &&
-    ["CAJERO", "PROVEEDOR"].includes(user.role)
-  );
+  return ["STUDENT", "CAJERO", "PROVEEDOR"]
+    .includes(user.role);
 
 }
 
