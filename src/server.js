@@ -4396,8 +4396,12 @@ if (!venue || venue.length > 120) {
   errors.push("Revisa el nombre del recinto.");
 }
 
-if (!address || address.length > 300) {
-  errors.push("Revisa la dirección del recinto.");
+if (address.length > 300) {
+  errors.push("La dirección supera los 300 caracteres.");
+}
+
+if (!address && !mapUrl) {
+  errors.push("Agrega una dirección o una liga de Google Maps.");
 }
 
 if (recommendation.length > 500) {
