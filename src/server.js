@@ -4548,59 +4548,297 @@ if (errors.length > 0) {
 // PAQUETES DE GRADUACION
 // ==========================================
 
+// ==========================================
+// ADMINISTRACION DE PAQUETES DE GRADUACION
+// ==========================================
+
 app.get("/settings/packages", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
+
     const result = await q(`
-      SELECT id, name, cost, active
-      FROM packages
-      ORDER BY id ASC
+      SELECT
+        p.id,
+        p.name,
+        p.cost,
+        p.active,
+        COUNT(s.id)::int AS total_students
+      FROM packages p
+      LEFT JOIN students s ON s.package_id = p.id
+      GROUP BY p.id, p.name, p.cost, p.active
+      ORDER BY p.id ASC
     `);
+
+    const escapeHtml = value => String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
 
     const rows = result.rows.map(p => `
       <tr>
-        <td>${p.name}</td>
-        <td>$${Number(p.cost || 0).toLocaleString("es-MX", {
-          minimumFractionDigits: 2
-        })}</td>
-        <td>${p.active ? "Activo" : "Inactivo"}</td>
+
+        <td>
+          <strong>${escapeHtml(p.name)}</strong>
+        </td>
+
+        <td>
+          $${Number(p.cost).toFixed(2)}
+        </td>
+
+        <td>
+          ${p.active ? "Activo" : "Inactivo"}
+        </td>
+
+        <td>${p.total_students}</td>
+
+        <td>
+
+          <details>
+            <summary class="btn btn-sm btn-primary">
+              Editar
+            </summary>
+
+            <form method="post"
+              action="/settings/packages/${p.id}/price"
+              class="mt-3">
+
+              <label class="form-label">
+                Nuevo precio
+              </label>
+
+              <input type="number"
+                name="cost"
+                class="form-control mb-3"
+                min="0.01"
+                max="99999999.99"
+                step="0.01"
+                value="${Number(p.cost).toFixed(2)}"
+                required>
+
+              ${p.total_students > 0 ? `
+                <div class="alert alert-warning small">
+                  Este paquete tiene alumnos registrados.
+                  El nuevo precio modificara sus saldos.
+                </div>
+
+                <label class="form-check-label mb-3">
+                  <input type="checkbox"
+                    name="apply_existing"
+                    value="1">
+                  Aplicar el precio a los alumnos registrados.
+                </label>
+              ` : ""}
+
+              <button type="submit"
+                class="btn btn-success btn-sm">
+                Guardar precio
+              </button>
+
+            </form>
+
+          </details>
+
+        </td>
+
       </tr>
     `).join("");
 
     const body = `
-      <h3>Paquetes de graduación</h3>
+      <h3>Paquetes de graduacion</h3>
+
       <p class="text-muted">
-        Administración de paquetes y costos de graduación.
+        Administra los precios de los paquetes de graduacion.
       </p>
+
+      <a href="/settings"
+        class="btn btn-outline-secondary mb-3">
+        Regresar
+      </a>
 
       <div class="card">
         <div class="card-body">
-          <table class="table table-bordered">
-            <thead>
-              <tr>
-                <th>Paquete</th>
-                <th>Precio</th>
-                <th>Estado</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows || '<tr><td colspan="3">No hay paquetes registrados.</td></tr>'}
-            </tbody>
-          </table>
+
+          <div class="table-responsive">
+
+            <table class="table table-bordered align-middle">
+
+              <thead class="table-light">
+                <tr>
+                  <th>Paquete</th>
+                  <th>Precio</th>
+                  <th>Estado</th>
+                  <th>Alumnos</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                ${rows || '<tr><td colspan="5">No hay paquetes registrados.</td></tr>'}
+              </tbody>
+
+            </table>
+
+          </div>
+
         </div>
       </div>
     `;
 
     render(req, res, "layout", {
-      title: "Paquetes de graduación",
+      title: "Paquetes de graduacion",
       active: "settings",
       body
     });
 
   } catch (err) {
-    console.error("Error al consultar paquetes:", err);
+    console.error("Error consultando paquetes:", err);
     res.status(500).send("Error al consultar paquetes.");
   }
 });
+
+// ==========================================
+// GUARDAR NUEVO PRECIO DEL PAQUETE
+// ==========================================
+
+app.post("/settings/packages/:id/price",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    const packageId = Number(req.params.id);
+    const cost = String(req.body.cost || "").trim();
+
+    if (
+      !Number.isInteger(packageId) ||
+      packageId <= 0 ||
+      !/^\d{1,8}(\.\d{1,2})?$/.test(cost) ||
+      Number(cost) <= 0
+    ) {
+      flash(req, "danger", "Ingresa un precio valido.");
+      return res.redirect("/settings/packages");
+    }
+
+    let client;
+
+    try {
+
+      const { pool } = await import("./db.js");
+      client = await pool.connect();
+
+      await client.query("BEGIN");
+
+      await client.query(
+        "SET LOCAL lock_timeout = '5s'"
+      );
+
+      await client.query(
+        "LOCK TABLE students IN SHARE ROW EXCLUSIVE MODE"
+      );
+
+      const packageResult = await client.query(`
+        SELECT id, name, cost
+        FROM packages
+        WHERE id = $1
+        FOR UPDATE
+      `, [packageId]);
+
+      const currentPackage = packageResult.rows[0];
+
+      if (!currentPackage) {
+        throw new Error("Paquete no encontrado.");
+      }
+
+      if (Number(currentPackage.cost) === Number(cost)) {
+        await client.query("ROLLBACK");
+
+        flash(req, "info", "El precio no ha cambiado.");
+
+        return res.redirect("/settings/packages");
+      }
+
+      const assigned = await client.query(`
+        SELECT COUNT(*)::int AS total
+        FROM students
+        WHERE package_id = $1
+      `, [packageId]);
+
+      const totalStudents = assigned.rows[0].total;
+
+      if (
+        totalStudents > 0 &&
+        req.body.apply_existing !== "1"
+      ) {
+
+        await client.query("ROLLBACK");
+
+        flash(req, "warning",
+          "Debes confirmar la actualizacion del precio de los alumnos registrados.");
+
+        return res.redirect("/settings/packages");
+      }
+
+      await client.query(`
+        UPDATE packages
+        SET cost = $1
+        WHERE id = $2
+      `, [cost, packageId]);
+
+      await client.query(`
+        UPDATE students
+        SET contracted_package_price = $1
+        WHERE package_id = $2
+      `, [cost, packageId]);
+
+      await client.query(`
+        INSERT INTO audit_log (
+          actor_user_id,
+          action,
+          entity,
+          entity_id,
+          details
+        )
+        VALUES ($1, $2, $3, $4, $5)
+      `, [
+        req.session.user.id,
+        "UPDATE_PACKAGE_PRICE",
+        "PACKAGE",
+        packageId,
+        {
+          previous_cost: currentPackage.cost,
+          new_cost: cost,
+          students_updated: totalStudents
+        }
+      ]);
+
+      await client.query("COMMIT");
+
+      flash(req, "success",
+        "Precio del paquete actualizado correctamente.");
+
+      return res.redirect("/settings/packages");
+
+    } catch (err) {
+
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+
+      console.error("Error actualizando precio:", err);
+
+      flash(req, "danger",
+        "No fue posible actualizar el precio.");
+
+      return res.redirect("/settings/packages");
+
+    } finally {
+
+      if (client) client.release();
+
+    }
+  }
+);
+
 // Careers settings
 app.get("/settings/careers", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const r = await q(`SELECT * FROM careers ORDER BY active DESC, name ASC`);
