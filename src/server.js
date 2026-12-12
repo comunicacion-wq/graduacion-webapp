@@ -7859,10 +7859,47 @@ if (
       // INFORMACIÓN DEL EVENTO
       // ==========================================
 
-      const eventInfo =
-        getGraduationEventInfo(
-          ticket.campus_name
-        );
+   const ceremonyConfig = await getGraduationSettings(
+  paymentInfo.student.campus_id,
+  paymentInfo.student.period_id,
+  paymentInfo.student.year_id
+);
+
+if (!ceremonyConfig) {
+  return res.status(409).type("text/plain").send(
+    "Todavía no se ha configurado la ceremonia de graduación correspondiente a este alumno."
+  );
+}
+
+const formattedDate = new Intl.DateTimeFormat("es-MX", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC"
+}).format(
+  new Date(`${ceremonyConfig.event_date}T12:00:00Z`)
+);
+
+const [hours, minutes] =
+  ceremonyConfig.event_time.split(":").map(Number);
+
+const formattedTime =
+  `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours >= 12 ? "P.M." : "A.M."}`;
+
+const eventInfo = {
+  event_name: ceremonyConfig.event_name,
+  generation_label: ceremonyConfig.generation_label,
+  campus_label: ticket.campus_name || "Campus ITCC",
+  event_date_text: formattedDate,
+  event_time_text: formattedTime,
+  venue: ceremonyConfig.venue,
+  address_line: ceremonyConfig.address_line || "",
+  map_url: ceremonyConfig.map_url || "",
+  photo_url: ceremonyConfig.photo_url || "",
+  student_name_mode: ceremonyConfig.student_name_mode,
+  show_phone: ceremonyConfig.show_phone,
+  recommendation: ceremonyConfig.recommendation || ""
+};
 
 
       // ==========================================
