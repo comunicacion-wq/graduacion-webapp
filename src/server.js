@@ -6303,72 +6303,446 @@ app.post("/settings/periods/:id/toggle", requireAuth, requireRole("ADMIN"), asyn
 }); 
 
 // Users settings
-app.get("/settings/users", requireAuth, requireRole("ADMIN"), async (req,res) => {
-  const r = await q(`
-    SELECT id, username, role, active, created_at
-    FROM users
-    ORDER BY active DESC, id ASC
-  `);
+// ==========================================
+// FILTROS Y ADMINISTRACION DE USUARIOS
+// ==========================================
 
-  const body = await new Promise((resolve, reject) => {
-    res.render("settings_users", {
-      users: r.rows
-    }, (err, html) => err ? reject(err) : resolve(html));
-  });
+async function getFilteredSettingsUsers(dbQuery, input) {
 
-  render(req,res,"layout", { title:"Ajustes - Usuarios", active:"settings", body });
-});
-app.post("/settings/users/cleanup-students", requireAuth, requireRole("ADMIN"), async (req, res) => {
-  try {
-    const orphanUsers = await q(`
-      SELECT u.id, u.username
-      FROM users u
-      WHERE u.role = 'STUDENT'
-        AND NOT EXISTS (
-          SELECT 1
-          FROM student_accounts sa
-          WHERE sa.user_id = u.id
-        )
-    `);
+  const filters = {
+    search: String(input.search || "").trim().slice(0, 100),
+    period_id: String(input.period_id || ""),
+    year_id: String(input.year_id || ""),
+    role: String(input.role || ""),
+    scope: String(input.scope || "")
+  };
 
-    if (!orphanUsers.rows.length) {
-      flash(req, "info", "No se encontraron usuarios STUDENT sobrantes.");
-      return res.redirect("/settings/users");
+  const conditions = [];
+  const params = [];
+
+  const add = (condition, value) => {
+    params.push(value);
+    conditions.push(
+      condition.replace(/\?/g, "$" + params.length)
+    );
+  };
+
+  if (filters.search) {
+
+    add(`
+      (
+        POSITION(LOWER(?) IN LOWER(
+          COALESCE(u.username, '') || ' ' ||
+          COALESCE(s.full_name, '') || ' ' ||
+          u.id::text
+        )) > 0
+      )
+    `, filters.search);
+
+  }
+
+  if (filters.period_id) {
+
+    if (!/^\d+$/.test(filters.period_id)) {
+      throw new Error("Periodo invalido.");
     }
 
-    const orphanIds = orphanUsers.rows
-      .map(u => Number(u.id))
-      .filter(id => !Number.isNaN(id));
+    add("s.period_id = ?", filters.period_id);
 
-    // 1) Quitar referencia en auditoría
-    await q(
-      `UPDATE audit_log
-       SET actor_user_id = NULL
-       WHERE actor_user_id = ANY($1)`,
-      [orphanIds]
-    );
-
-    // 2) Ahora sí borrar usuarios STUDENT sobrantes
-    await q(
-      `DELETE FROM users
-       WHERE id = ANY($1)
-         AND role = 'STUDENT'`,
-      [orphanIds]
-    );
-
-    await audit(req, "CLEANUP_STUDENT_USERS", "USER", null, {
-      deleted_user_ids: orphanIds,
-      total_deleted: orphanIds.length
-    });
-
-    flash(req, "success", `Se eliminaron ${orphanIds.length} usuarios STUDENT sobrantes.`);
-    return res.redirect("/settings/users");
-  } catch (err) {
-    console.error("Error limpiando usuarios STUDENT sobrantes:", err);
-    flash(req, "danger", `Error al limpiar usuarios sobrantes: ${err.message}`);
-    return res.redirect("/settings/users");
   }
-});
+
+  if (filters.year_id) {
+
+    if (!/^\d+$/.test(filters.year_id)) {
+      throw new Error("Anio invalido.");
+    }
+
+    add("s.year_id = ?", filters.year_id);
+
+  }
+
+  if (filters.role) {
+
+    if (!["ADMIN", "CAJERO", "STUDENT", "PROVEEDOR"]
+      .includes(filters.role)) {
+      throw new Error("Rol invalido.");
+    }
+
+    add("u.role = ?", filters.role);
+
+  }
+
+  if (filters.scope === "linked") {
+    conditions.push("s.id IS NOT NULL");
+  }
+
+  if (filters.scope === "orphan") {
+
+    conditions.push("u.role = 'STUDENT'");
+    conditions.push("sa.user_id IS NULL");
+
+  }
+
+  if (filters.scope === "global") {
+
+    conditions.push("u.role <> 'STUDENT'");
+    conditions.push("sa.user_id IS NULL");
+
+  }
+
+  const where = conditions.length
+    ? "WHERE " + conditions.join(" AND ")
+    : "";
+
+  const result = await dbQuery(`
+    SELECT
+      u.id,
+      u.username,
+      u.role,
+      u.active,
+      u.created_at,
+      s.id AS student_id,
+      s.full_name AS student_name,
+      gp.name AS period_name,
+      gy.year AS year_name
+
+    FROM users u
+
+    LEFT JOIN student_accounts sa
+      ON sa.user_id = u.id
+
+    LEFT JOIN students s
+      ON s.id = sa.student_id
+
+    LEFT JOIN graduation_periods gp
+      ON gp.id = s.period_id
+
+    LEFT JOIN graduation_years gy
+      ON gy.id = s.year_id
+
+    ${where}
+
+    ORDER BY u.active DESC, u.id ASC
+  `, params);
+
+  return {
+    filters,
+    users: result.rows
+  };
+
+}
+
+function canDeleteSettingsUser(user, filters, adminId) {
+
+  if (
+    user.role === "ADMIN" ||
+    Number(user.id) === Number(adminId)
+  ) {
+    return false;
+  }
+
+  if (user.role === "STUDENT") {
+    return true;
+  }
+
+  return (
+    filters.scope === "global" &&
+    !filters.period_id &&
+    !filters.year_id &&
+    !user.student_id &&
+    ["CAJERO", "PROVEEDOR"].includes(user.role)
+  );
+
+}
+
+// ==========================================
+// MOSTRAR USUARIOS
+// ==========================================
+
+app.get("/settings/users",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    try {
+
+      const data = await getFilteredSettingsUsers(
+        q, req.query
+      );
+
+      const [periods, years] = await Promise.all([
+
+        q(`
+          SELECT id, name
+          FROM graduation_periods
+          ORDER BY id
+        `),
+
+        q(`
+          SELECT id, year
+          FROM graduation_years
+          ORDER BY year DESC
+        `)
+
+      ]);
+
+      const adminId = req.session.user.id;
+
+      const users = data.users.map(user => ({
+        ...user,
+        can_delete: canDeleteSettingsUser(
+          user, data.filters, adminId
+        )
+      }));
+
+      const deleteToken =
+        crypto.randomBytes(32).toString("hex");
+
+      req.session.usersDeleteToken = deleteToken;
+
+      const body = await new Promise((resolve, reject) => {
+
+        res.render("settings_users", {
+
+          users,
+          filters: data.filters,
+          periods: periods.rows,
+          years: years.rows,
+          deleteToken
+
+        }, (err, html) => {
+
+          err ? reject(err) : resolve(html);
+
+        });
+
+      });
+
+      res.setHeader("Cache-Control", "no-store");
+
+      render(req, res, "layout", {
+
+        title: "Ajustes - Usuarios",
+        active: "settings",
+        body
+
+      });
+
+    } catch (err) {
+
+      console.error("Error consultando usuarios:", err);
+
+      res.status(500).send(
+        "No fue posible consultar los usuarios."
+      );
+
+    }
+
+  }
+);
+
+// ==========================================
+// ELIMINAR USUARIOS SELECCIONADOS
+// ==========================================
+
+app.post("/settings/users/delete-selected",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    if (
+      !req.session.usersDeleteToken ||
+      req.body.token !== req.session.usersDeleteToken ||
+      req.body.confirmation !== "ELIMINAR"
+    ) {
+
+      flash(req, "danger",
+        "Debes confirmar la eliminacion.");
+
+      return res.redirect("/settings/users");
+
+    }
+
+    const received = Array.isArray(req.body.user_ids)
+      ? req.body.user_ids
+      : req.body.user_ids
+        ? [req.body.user_ids]
+        : [];
+
+    const ids = [...new Set(
+      received.map(Number)
+    )];
+
+    if (
+      !ids.length ||
+      ids.some(id => !Number.isInteger(id) || id <= 0)
+    ) {
+
+      flash(req, "warning",
+        "Selecciona los usuarios que deseas eliminar.");
+
+      return res.redirect("/settings/users");
+
+    }
+
+    let client;
+
+    try {
+
+      const { pool } = await import("./db.js");
+
+      client = await pool.connect();
+
+      await client.query("BEGIN");
+
+      await client.query(
+        "SET LOCAL lock_timeout = '5s'"
+      );
+
+      await client.query(`
+        LOCK TABLE students, student_accounts, users
+        IN SHARE ROW EXCLUSIVE MODE
+      `);
+
+      const adminId = req.session.user.id;
+
+      const admin = await client.query(`
+        SELECT password_hash
+        FROM users
+        WHERE id = $1
+          AND role = 'ADMIN'
+          AND active = true
+      `, [adminId]);
+
+      const validPassword =
+        admin.rows[0] &&
+        await bcrypt.compare(
+          String(req.body.password || ""),
+          admin.rows[0].password_hash
+        );
+
+      if (!validPassword) {
+        throw new Error("Contrasena incorrecta.");
+      }
+
+      const data = await getFilteredSettingsUsers(
+        client.query.bind(client),
+        req.body
+      );
+
+      const targets = data.users.filter(
+        user => ids.includes(Number(user.id))
+      );
+
+      if (
+        targets.length !== ids.length ||
+        targets.some(user =>
+          !canDeleteSettingsUser(
+            user, data.filters, adminId
+          )
+        )
+      ) {
+
+        throw new Error(
+          "La seleccion contiene usuarios protegidos o fuera del filtro."
+        );
+
+      }
+
+      if (
+        targets.length > 1 &&
+        targets.some(user => user.student_id) &&
+        (!data.filters.period_id ||
+          !data.filters.year_id)
+      ) {
+
+        throw new Error(
+          "Para eliminar alumnos en bloque selecciona periodo y anio."
+        );
+
+      }
+
+      await client.query(`
+        UPDATE audit_log
+        SET actor_user_id = NULL
+        WHERE actor_user_id = ANY($1::int[])
+      `, [ids]);
+
+      const deleted = await client.query(`
+        DELETE FROM users
+        WHERE id = ANY($1::int[])
+          AND role <> 'ADMIN'
+          AND id <> $2
+        RETURNING id
+      `, [ids, adminId]);
+
+      if (deleted.rowCount !== ids.length) {
+        throw new Error(
+          "La seleccion cambio. Intenta nuevamente."
+        );
+      }
+
+      await client.query(`
+        INSERT INTO audit_log (
+          actor_user_id,
+          action,
+          entity,
+          details
+        )
+        VALUES ($1, $2, $3, $4)
+      `, [
+        adminId,
+        "DELETE_SELECTED_USERS",
+        "USER",
+        {
+          filters: data.filters,
+          deleted_users: targets.map(user => ({
+            id: user.id,
+            username: user.username,
+            role: user.role
+          }))
+        }
+      ]);
+
+      await client.query("COMMIT");
+
+      req.session.usersDeleteToken = null;
+
+      flash(req, "success",
+        `Se eliminaron ${deleted.rowCount} usuarios correctamente.`);
+
+      const url = new URLSearchParams(
+        data.filters
+      ).toString();
+
+      return res.redirect(
+        "/settings/users?" + url
+      );
+
+    } catch (err) {
+
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+
+      console.error("Error eliminando usuarios:", err);
+
+      flash(req, "danger",
+        err.code === "23503"
+          ? "Un usuario tiene movimientos vinculados. Desactivalo en lugar de eliminarlo."
+          : "No se eliminaron los usuarios. Revisa la seleccion y la contrasena."
+      );
+
+      return res.redirect("/settings/users");
+
+    } finally {
+
+      if (client) client.release();
+
+    }
+
+  }
+);
 app.post("/settings/users/new", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const { username, password, role } = req.body;
 
