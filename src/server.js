@@ -7660,9 +7660,135 @@ ORDER BY
       ticket => ticket.ticket_type === "INCLUDED"
     ).length;
 
-    const extraCount = result.rows.filter(
-      ticket => ticket.ticket_type === "EXTRA"
-    ).length;
+ const extraCount = result.rows.filter(
+  ticket => ticket.ticket_type === "EXTRA"
+).length;
+
+const studentInfo = await getStudentTotals(studentId);
+
+const ceremony = await getGraduationSettings(
+  studentInfo.student.campus_id,
+  studentInfo.student.period_id,
+  studentInfo.student.year_id
+);
+
+const escapeHtml = value => String(value ?? "")
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;")
+  .replace(/'/g, "&#39;");
+
+function safeHttpsUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+let ceremonyCard = "";
+
+if (ceremony) {
+
+  const dateText = new Intl.DateTimeFormat("es-MX", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC"
+  }).format(new Date(`${ceremony.event_date}T12:00:00Z`));
+
+  const [hours, minutes] =
+    ceremony.event_time.split(":").map(Number);
+
+  const timeText =
+    `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours >= 12 ? "P.M." : "A.M."}`;
+
+  const photoUrl = safeHttpsUrl(ceremony.photo_url);
+  const mapUrl = safeHttpsUrl(ceremony.map_url);
+
+  ceremonyCard = `
+    <div style="
+      background:white;
+      border-radius:12px;
+      overflow:hidden;
+      margin-bottom:20px;
+      border:1px solid #e5dcef;
+    ">
+
+      ${photoUrl ? `
+        <img
+          src="${escapeHtml(photoUrl)}"
+          alt="Recinto de graduacion"
+          referrerpolicy="no-referrer"
+          style="
+            width:100%;
+            max-height:260px;
+            object-fit:cover;
+          ">
+      ` : ""}
+
+      <div style="padding:20px;">
+
+        <h2 style="color:#482080;">
+          ${escapeHtml(ceremony.event_name)}
+        </h2>
+
+        <p>Generacion:
+          <b>${escapeHtml(ceremony.generation_label)}</b>
+        </p>
+
+        <p>Campus:
+          <b>${escapeHtml(studentInfo.student.campus_name)}</b>
+        </p>
+
+        <p>Fecha: <b>${escapeHtml(dateText)}</b></p>
+
+        <p>Horario: <b>${escapeHtml(timeText)}</b></p>
+
+        <p>Sede:
+          <b>${escapeHtml(ceremony.venue)}</b>
+        </p>
+
+        <p style="white-space:pre-line;">
+          ${escapeHtml(ceremony.address_line)}
+        </p>
+
+        ${mapUrl ? `
+          <a href="${escapeHtml(mapUrl)}"
+            target="_blank"
+            rel="noopener noreferrer"
+            style="
+              display:block;
+              background:#FFCC00;
+              color:#24004D;
+              padding:14px;
+              text-align:center;
+              text-decoration:none;
+              font-weight:bold;
+              border-radius:8px;
+            ">
+            Como llegar al evento
+          </a>
+        ` : ""}
+
+        ${ceremony.recommendation ? `
+          <p style="
+            background:#f5f2fa;
+            padding:12px;
+            border-radius:8px;
+            white-space:pre-line;
+          ">
+            ${escapeHtml(ceremony.recommendation)}
+          </p>
+        ` : ""}
+
+      </div>
+
+    </div>
+  `;
+}
 
     res.send(`
       <!DOCTYPE html>
@@ -7686,7 +7812,9 @@ ORDER BY
 
         <p>Universidad y Preparatoria</p>
 
-        <h2>Tus boletos de graduación</h2>
+      <h2>Tus boletos de graduación</h2>
+
+${ceremonyCard}
 
         <div style="
           background:white;
