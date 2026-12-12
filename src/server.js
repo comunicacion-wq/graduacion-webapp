@@ -4382,18 +4382,47 @@ app.post("/settings/graduation",
 
       const showPhone = b.show_phone === "1";
 
-      if (
-        !eventName || eventName.length > 100 ||
-        !generation || generation.length > 40 ||
-        !venue || venue.length > 120 ||
-        !address || address.length > 300 ||
-        recommendation.length > 500 ||
-        mapUrl.length > 1000 ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(eventDate) ||
-        !/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)
-      ) {
-        return res.status(400).send("Revisa los datos de la ceremonia.");
-      }
+    const errors = [];
+
+if (!eventName || eventName.length > 100) {
+  errors.push("Revisa el nombre de la ceremonia.");
+}
+
+if (!generation || generation.length > 40) {
+  errors.push("Revisa la generación.");
+}
+
+if (!venue || venue.length > 120) {
+  errors.push("Revisa el nombre del recinto.");
+}
+
+if (!address || address.length > 300) {
+  errors.push("Revisa la dirección del recinto.");
+}
+
+if (recommendation.length > 500) {
+  errors.push("Las indicaciones superan los 500 caracteres.");
+}
+
+if (mapUrl.length > 1000) {
+  errors.push("La liga de ubicación es demasiado larga.");
+}
+
+if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) {
+  errors.push("Revisa la fecha de graduación.");
+}
+
+if (!/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,6})?)?$/.test(eventTime)) {
+  errors.push("Revisa el horario de graduación.");
+}
+
+if (errors.length > 0) {
+  return res.status(400).type("text/plain").send(
+    "No se guardó la configuración.\n\n" +
+    errors.join("\n") +
+    "\n\nRegresa al formulario y corrige los campos indicados."
+  );
+}
 
       if (mapUrl) {
         try {
