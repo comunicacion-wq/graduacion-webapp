@@ -8817,26 +8817,8 @@ function requireStudentPortalOrAdmin(req, res, next) {
   }
 
   return requireStudentPortal(req, res, next);
-
 }
-  const isStudent = Boolean(
-    req.session &&
-    req.session.studentUser &&
-    req.session.studentUser.student_id
-  );
 
-  const isAdmin = Boolean(
-    req.session &&
-    req.session.user &&
-    req.session.user.role === "ADMIN"
-  );
-
-  if (isStudent || isAdmin) {
-    return next();
-  }
-
-  return res.status(401).send("No tienes autorización para consultar este historial.");
-}
 app.get("/portal/logout", requireStudentPortal, (req,res) => {
   req.session.studentUser = null;
   res.redirect("/portal/login");
