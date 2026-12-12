@@ -5248,10 +5248,102 @@ app.get("/settings/maintenance",
           selected.add("links");
 
         }
+const selectedTotal = items
+  .filter(i => selected.has(i[0]))
+  .reduce((sum, i) => sum + i[2], 0);
 
-        const selectedTotal = items
-          .filter(i => selected.has(i[0]))
-          .reduce((sum, i) => sum + i[2], 0);
+let maintenanceActions = "";
+
+req.session.maintenancePlan = null;
+
+if (selectedTotal > 0) {
+
+  const token = crypto.randomBytes(32).toString("hex");
+
+  req.session.maintenancePlan = {
+    token,
+    periodId,
+    yearId,
+    keys: [...selected],
+    expected: Object.fromEntries(
+      items
+        .filter(i => selected.has(i[0]))
+        .map(i => [i[0], i[2]])
+    ),
+    expires: Date.now() + 30 * 60 * 1000,
+    backupHash: null
+  };
+
+  maintenanceActions = `
+
+    <hr>
+
+    <h5>Respaldo y eliminación definitiva</h5>
+
+    <form method="post"
+      action="/settings/maintenance/execute">
+
+      <input type="hidden"
+        name="token"
+        value="${token}">
+
+      <button type="submit"
+        name="action"
+        value="backup"
+        formnovalidate
+        class="btn btn-outline-primary mb-3">
+        Descargar respaldo
+      </button>
+
+      <div class="alert alert-danger">
+        La eliminación es irreversible desde el portal.
+        Verifica el periodo y descarga el respaldo antes
+        de continuar.
+      </div>
+
+      <div class="form-check mb-3">
+
+        <input type="checkbox"
+          name="backup_confirmed"
+          value="1"
+          id="backup_confirmed"
+          class="form-check-input"
+          required>
+
+        <label for="backup_confirmed">
+          Confirmo que descargué y guardé el respaldo.
+        </label>
+
+      </div>
+
+      <label>Contraseña de administrador</label>
+
+      <input type="password"
+        name="password"
+        class="form-control mb-3"
+        autocomplete="current-password"
+        required>
+
+      <label>Escribe ELIMINAR para confirmar</label>
+
+      <input type="text"
+        name="confirmation"
+        class="form-control mb-3"
+        autocomplete="off"
+        required>
+
+      <button type="submit"
+        name="action"
+        value="delete"
+        class="btn btn-danger">
+        Eliminar registros seleccionados
+      </button>
+
+    </form>
+
+  `;
+
+}
 
         summary = `
 
@@ -5377,13 +5469,14 @@ app.get("/settings/maintenance",
                   escaneos y ligas se revisan en conjunto.
 
                   <br><br>
+Revisa cuidadosamente los registros seleccionados
+antes de continuar.
 
-                  Esta pantalla solo prepara la selección.
-                  No elimina información.
+</div>
 
-                </div>
+</form>
 
-              </form>
+${maintenanceActions}
 
             </div>
           </div>
@@ -5479,6 +5572,421 @@ app.get("/settings/maintenance",
       res.status(500).send(
         "No fue posible consultar los registros."
       );
+
+    }
+
+  }
+);
+// ==========================================
+// EJECUTAR MANTENIMIENTO DEL SISTEMA
+// ==========================================
+
+app.post("/settings/maintenance/execute",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    const plan = req.session.maintenancePlan;
+    const action = req.body.action;
+
+    if (
+      !plan ||
+      plan.token !== req.body.token ||
+      Date.now() > plan.expires ||
+      !["backup", "delete"].includes(action)
+    ) {
+      return res.status(400).send(
+        "Seleccion expirada. Regresa a mantenimiento."
+      );
+    }
+
+    const keys = new Set(plan.keys);
+
+    if (action === "delete") {
+
+      if (
+        !plan.backupHash ||
+        req.body.backup_confirmed !== "1" ||
+        req.body.confirmation !== "ELIMINAR"
+      ) {
+        return res.status(400).send(
+          "Descarga el respaldo y confirma la eliminacion."
+        );
+      }
+
+    }
+
+    let client;
+
+    try {
+
+      const { pool } = await import("./db.js");
+      client = await pool.connect();
+
+      await client.query("BEGIN");
+
+      await client.query(
+        "SET LOCAL lock_timeout = '5s'"
+      );
+
+      await client.query(`
+        LOCK TABLE
+          students,
+          student_accounts,
+          users,
+          user_campuses,
+          payments,
+          expenses,
+          graduation_refunds,
+          extra_ticket_sales,
+          graduation_tickets,
+          graduation_ticket_logs,
+          change_requests,
+          message_log,
+          graduation_download_links,
+          audit_log
+        IN SHARE ROW EXCLUSIVE MODE
+      `);
+
+      const admin = await client.query(`
+        SELECT password_hash
+        FROM users
+        WHERE id = $1
+          AND role = 'ADMIN'
+          AND active = true
+      `, [req.session.user.id]);
+
+      if (!admin.rows[0]) {
+        throw new Error("Administrador no autorizado.");
+      }
+
+      if (action === "delete") {
+
+        const validPassword = await bcrypt.compare(
+          String(req.body.password || ""),
+          admin.rows[0].password_hash
+        );
+
+        if (!validPassword) {
+          throw new Error("Contrasena incorrecta.");
+        }
+
+      }
+
+      const scope = await client.query(`
+        SELECT id
+        FROM students
+        WHERE period_id = $1
+          AND year_id = $2
+        ORDER BY id
+      `, [plan.periodId, plan.yearId]);
+
+      const studentIds = scope.rows.map(r => r.id);
+
+      const accounts = await client.query(`
+        SELECT u.id
+        FROM users u
+        JOIN student_accounts sa
+          ON sa.user_id = u.id
+        WHERE sa.student_id = ANY($1::int[])
+          AND u.role = 'STUDENT'
+        ORDER BY u.id
+      `, [studentIds]);
+
+      const userIds = accounts.rows.map(r => r.id);
+
+      const tickets = await client.query(`
+        SELECT id
+        FROM graduation_tickets
+        WHERE student_id = ANY($1::int[])
+        ORDER BY id
+      `, [studentIds]);
+
+      const ticketIds = tickets.rows.map(r => r.id);
+
+      const steps = [];
+
+      const add = (table, condition, params, order, group) => {
+        steps.push({
+          table,
+          condition,
+          params,
+          order,
+          group
+        });
+      };
+
+      if (keys.has("requests")) {
+        add("change_requests",
+          "student_id = ANY($1::int[])",
+          [studentIds], "id", "requests");
+      }
+
+      if (keys.has("messages")) {
+        add("message_log",
+          "student_id = ANY($1::int[])",
+          [studentIds], "id", "messages");
+      }
+
+      if (keys.has("links")) {
+        add("graduation_download_links",
+          "student_id = ANY($1::int[])",
+          [studentIds], "token_hash", "links");
+      }
+
+      if (keys.has("tickets")) {
+
+        add("graduation_ticket_logs",
+          "ticket_id = ANY($1::int[])",
+          [ticketIds], "id", "tickets");
+
+        add("graduation_tickets",
+          "student_id = ANY($1::int[])",
+          [studentIds], "id", "tickets");
+
+      }
+
+      if (keys.has("extras")) {
+        add("extra_ticket_sales",
+          "student_id = ANY($1::int[])",
+          [studentIds], "id", "extras");
+      }
+
+      if (keys.has("refunds")) {
+        add("graduation_refunds",
+          "student_id = ANY($1::int[])",
+          [studentIds], "id", "refunds");
+      }
+
+      if (keys.has("payments")) {
+        add("payments",
+          "student_id = ANY($1::int[])",
+          [studentIds], "id", "payments");
+      }
+
+      if (keys.has("users")) {
+
+        add("student_accounts",
+          "student_id = ANY($1::int[])",
+          [studentIds], "student_id", "users");
+
+        add("user_campuses",
+          "user_id = ANY($1::int[])",
+          [userIds], "user_id, campus_id", null);
+
+        add("users",
+          "id = ANY($1::int[]) AND role = 'STUDENT'",
+          [userIds], "id", "users");
+
+      }
+
+      if (keys.has("expenses")) {
+        add("expenses",
+          "period_id = $1 AND year_id = $2",
+          [plan.periodId, plan.yearId],
+          "id", "expenses");
+      }
+
+      if (keys.has("students")) {
+        add("students",
+          "id = ANY($1::int[])",
+          [studentIds], "id", "students");
+      }
+
+      const records = {};
+      const counts = {};
+
+      for (const step of steps) {
+
+        const result = await client.query(
+          `SELECT *
+           FROM ${step.table}
+           WHERE ${step.condition}
+           ORDER BY ${step.order}`,
+          step.params
+        );
+
+        records[step.table] = result.rows;
+
+        if (step.group) {
+          counts[step.group] =
+            (counts[step.group] || 0) + result.rowCount;
+        }
+
+      }
+
+      for (const key of plan.keys) {
+
+        if ((counts[key] || 0) !== plan.expected[key]) {
+          throw new Error(
+            "Los registros cambiaron. Revisa nuevamente la seleccion."
+          );
+        }
+
+      }
+
+      if (keys.has("users")) {
+
+        const auditLinks = await client.query(`
+          SELECT id, actor_user_id
+          FROM audit_log
+          WHERE actor_user_id = ANY($1::int[])
+          ORDER BY id
+        `, [userIds]);
+
+        records.audit_actor_links = auditLinks.rows;
+
+      }
+
+      const snapshot = {
+        period_id: plan.periodId,
+        year_id: plan.yearId,
+        selection: plan.keys,
+        student_ids: studentIds,
+        records
+      };
+
+      const backupHash = crypto
+        .createHash("sha256")
+        .update(JSON.stringify(snapshot))
+        .digest("hex");
+
+      if (action === "backup") {
+
+        await client.query("COMMIT");
+
+        plan.backupHash = backupHash;
+
+        await new Promise((resolve, reject) => {
+          req.session.save(err =>
+            err ? reject(err) : resolve()
+          );
+        });
+
+        res.setHeader("Cache-Control", "no-store");
+
+        res.attachment(
+          `respaldo-periodo-${plan.periodId}-anio-${plan.yearId}.json`
+        );
+
+        return res.type("application/json").send(
+          JSON.stringify(snapshot, null, 2)
+        );
+
+      }
+
+      if (plan.backupHash !== backupHash) {
+        throw new Error(
+          "La informacion cambio desde el respaldo. Descarga uno nuevo."
+        );
+      }
+
+      if (keys.has("payments") && !keys.has("students")) {
+
+        const dependencies = await client.query(`
+          SELECT
+            EXISTS(
+              SELECT 1 FROM graduation_tickets
+              WHERE student_id = ANY($1::int[])
+            ) AS tickets,
+            EXISTS(
+              SELECT 1 FROM extra_ticket_sales
+              WHERE student_id = ANY($1::int[])
+            ) AS extras,
+            EXISTS(
+              SELECT 1 FROM graduation_refunds
+              WHERE student_id = ANY($1::int[])
+            ) AS refunds,
+            EXISTS(
+              SELECT 1 FROM change_requests
+              WHERE student_id = ANY($1::int[])
+            ) AS requests
+        `, [studentIds]);
+
+        const dep = dependencies.rows[0];
+
+        if (
+          (dep.tickets && !keys.has("tickets")) ||
+          (dep.extras && !keys.has("extras")) ||
+          (dep.refunds && !keys.has("refunds")) ||
+          (dep.requests && !keys.has("requests"))
+        ) {
+          throw new Error(
+            "Para borrar pagos incluye sus boletos, extras, devoluciones y solicitudes existentes."
+          );
+        }
+
+      }
+
+      if (keys.has("users")) {
+
+        await client.query(`
+          UPDATE audit_log
+          SET actor_user_id = NULL
+          WHERE actor_user_id = ANY($1::int[])
+        `, [userIds]);
+
+      }
+
+      const deleted = {};
+
+      for (const step of steps) {
+
+        const result = await client.query(
+          `DELETE FROM ${step.table}
+           WHERE ${step.condition}`,
+          step.params
+        );
+
+        deleted[step.table] = result.rowCount;
+
+      }
+
+      await client.query(`
+        INSERT INTO audit_log (
+          actor_user_id,
+          action,
+          entity,
+          details
+        )
+        VALUES ($1, $2, $3, $4)
+      `, [
+        req.session.user.id,
+        "MAINTENANCE_DELETE",
+        "PERIOD",
+        {
+          period_id: plan.periodId,
+          year_id: plan.yearId,
+          deleted
+        }
+      ]);
+
+      await client.query("COMMIT");
+
+      req.session.maintenancePlan = null;
+
+      flash(req, "success",
+        "Limpieza de registros realizada correctamente.");
+
+      return res.redirect("/settings/maintenance");
+
+    } catch (err) {
+
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+
+      console.error("Error en mantenimiento:", err);
+
+      return res.status(400).type("text/plain").send(
+        "No se completo el mantenimiento. " +
+        "Regresa y revisa la seleccion. " +
+        "Si existe un error de base de datos, consulta Render."
+      );
+
+    } finally {
+
+      if (client) client.release();
 
     }
 
@@ -8262,11 +8770,55 @@ app.post("/portal/login", async (req,res) => {
   res.redirect("/portal");
 });
 
-function requireStudentPortal(req, res, next) {
-  if (!req.session.studentUser) return res.redirect("/portal/login");
-  next();
+async function requireStudentPortal(req, res, next) {
+
+  const user = req.session.studentUser;
+
+  if (!user) {
+    return res.redirect("/portal/login");
+  }
+
+  try {
+
+    const result = await q(`
+      SELECT u.id
+      FROM users u
+      JOIN student_accounts sa
+        ON sa.user_id = u.id
+      WHERE u.id = $1
+        AND sa.student_id = $2
+        AND u.active = true
+        AND u.role = 'STUDENT'
+    `, [user.id, user.student_id]);
+
+    if (!result.rows[0]) {
+
+      req.session.studentUser = null;
+
+      return res.redirect("/portal/login");
+
+    }
+
+    next();
+
+  } catch (err) {
+
+    return res.status(500).send(
+      "No fue posible validar el acceso."
+    );
+
+  }
+
 }
 function requireStudentPortalOrAdmin(req, res, next) {
+
+  if (req.session.user?.role === "ADMIN") {
+    return next();
+  }
+
+  return requireStudentPortal(req, res, next);
+
+}
   const isStudent = Boolean(
     req.session &&
     req.session.studentUser &&
