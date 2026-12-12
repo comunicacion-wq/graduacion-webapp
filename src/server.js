@@ -6768,18 +6768,74 @@ app.get("/setup-package-prices", requireAuth, requireRole("ADMIN"), async (req, 
 
     await q(`
       ALTER TABLE students
-      ADD COLUMN IF NOT EXISTS contracted_package_price NUMERIC(12,2)
-    `);
+      ADD COLUMN IF NOT EXISTS contracted_package_price NUMERIC(12,2);
 
-    await q(`
       UPDATE students s
       SET contracted_package_price = p.cost
       FROM packages p
       WHERE s.package_id = p.id
-        AND s.contracted_package_price IS NULL
+        AND s.contracted_package_price IS NULL;
+
+      CREATE OR REPLACE FUNCTION preserve_student_package_price()
+      RETURNS TRIGGER AS $$
+      BEGIN
+
+        IF TG_OP = 'UPDATE' THEN
+
+          IF NEW.package_id IS NOT DISTINCT FROM OLD.package_id
+            AND NEW.contracted_package_price IS NOT NULL THEN
+            RETURN NEW;
+          END IF;
+
+        END IF;
+
+        SELECT p.cost
+        INTO NEW.contracted_package_price
+        FROM packages p
+        WHERE p.id = NEW.package_id
+        FOR SHARE;
+
+        RETURN NEW;
+
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS preserve_package_price
+      ON students;
+
+      CREATE TRIGGER preserve_package_price
+      BEFORE INSERT OR UPDATE OF package_id
+      ON students
+      FOR EACH ROW
+      EXECUTE FUNCTION preserve_student_package_price();
     `);
 
-    res.send("Precios históricos de paquetes preparados correctamente.");
+    const result = await q(`
+      SELECT
+        p.name,
+        p.cost,
+        COUNT(s.id)::int AS students,
+        COUNT(s.id) FILTER (
+          WHERE s.contracted_package_price
+            IS DISTINCT FROM p.cost
+        )::int AS different_prices
+      FROM packages p
+      LEFT JOIN students s ON s.package_id = p.id
+      GROUP BY p.id, p.name, p.cost
+      ORDER BY p.id
+    `);
+
+    const report = result.rows.map(p =>
+      p.name +
+      " | Precio actual: $" + p.cost +
+      " | Alumnos: " + p.students +
+      " | Precios diferentes: " + p.different_prices
+    ).join("\n");
+
+    res.type("text/plain").send(
+      "Protección de precios preparada correctamente.\n\n" +
+      report
+    );
 
   } catch (err) {
     console.error("Error preparando precios históricos:", err);
