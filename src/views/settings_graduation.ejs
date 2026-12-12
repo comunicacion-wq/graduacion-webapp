@@ -68,6 +68,81 @@
 
   </div>
 </div>
+<div class="card mb-4">
+  <div class="card-body">
+
+    <h5>Ceremonias guardadas</h5>
+
+    <p class="text-muted small">
+      Consulta y edita tus configuraciones anteriores.
+    </p>
+
+    <% if (savedCeremonies.length === 0) { %>
+
+      <div class="alert alert-info">
+        No hay ceremonias guardadas.
+      </div>
+
+    <% } else { %>
+
+      <div class="table-responsive">
+
+        <table class="table table-bordered table-hover align-middle">
+
+          <thead class="table-light">
+            <tr>
+              <th>Campus</th>
+              <th>Periodo y año</th>
+              <th>Generación</th>
+              <th>Fecha</th>
+              <th>Horario</th>
+              <th>Recinto</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
+
+          <tbody>
+
+            <% savedCeremonies.forEach(item => { %>
+
+              <tr>
+                <td><%= item.campus_name %></td>
+
+                <td>
+                  <%= item.period_name %> /
+                  <%= item.graduation_year %>
+                </td>
+
+                <td><%= item.generation_label %></td>
+
+                <td><%= item.event_date_text %></td>
+
+                <td><%= item.event_time_text %></td>
+
+                <td><%= item.venue %></td>
+
+                <td>
+                  <a class="btn btn-sm btn-primary"
+                    href="/settings/graduation?campus_id=<%= item.campus_id %>&amp;period_id=<%= item.period_id %>&amp;year_id=<%= item.year_id %>#editar-ceremonia">
+                    Editar
+                  </a>
+                </td>
+              </tr>
+
+            <% }) %>
+
+          </tbody>
+
+        </table>
+
+      </div>
+
+    <% } %>
+
+  </div>
+</div>
+
+<div id="editar-ceremonia"></div>
 
 <% if (config) { %>
 
