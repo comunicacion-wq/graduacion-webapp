@@ -396,10 +396,7 @@ app.get("/", requireAuth, requireRole("ADMIN", "CAJERO"),
         !(user.campuses || []).length
           ? "AND FALSE"
           : "";
-
-      const result = await q(`
-
-   const result = await q(`
+const result = await q(`
 
   WITH student_data AS (
 
