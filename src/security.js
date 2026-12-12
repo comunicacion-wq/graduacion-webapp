@@ -1,8 +1,46 @@
-export function requireAuth(req, res, next) {
+import { q } from "./db.js";
+
+export async function requireAuth(req, res, next) {
+
   if (!req.session.user) {
-    return res.redirect("/login?next=" + encodeURIComponent(req.originalUrl));
+
+    return res.redirect(
+      "/login?next=" +
+      encodeURIComponent(req.originalUrl)
+    );
+
   }
-  next();
+
+  try {
+
+    const result = await q(`
+      SELECT id, role
+      FROM users
+      WHERE id = $1
+        AND active = true
+    `, [req.session.user.id]);
+
+    if (
+      !result.rows[0] ||
+      result.rows[0].role !== req.session.user.role
+    ) {
+
+      req.session.user = null;
+
+      return res.redirect("/login");
+
+    }
+
+    next();
+
+  } catch (err) {
+
+    return res.status(500).send(
+      "No fue posible verificar la sesion."
+    );
+
+  }
+
 }
 
 export function requireRole(...roles) {
