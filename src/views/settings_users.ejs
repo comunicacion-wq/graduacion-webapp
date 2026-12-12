@@ -1,100 +1,493 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
-  <h3>Usuarios</h3>
-  <a href="/settings" class="btn btn-secondary btn-sm">Volver</a>
+
+  <h3>Administración de usuarios</h3>
+
+  <a href="/settings" class="btn btn-secondary">
+    Regresar
+  </a>
+
 </div>
 
-<div class="mb-3">
-  <form method="POST" action="/settings/users/cleanup-students"
-        onsubmit="return confirm('¿Eliminar usuarios STUDENT que ya no estén vinculados a ningún alumno?');">
-    
-    <button type="submit" class="btn btn-outline-danger">
-      🧹 Limpiar usuarios STUDENT sobrantes
-    </button>
-  </form>
-</div>
-
-<div class="card mb-4">
+<div class="card mb-3">
   <div class="card-body">
+
+    <h5>Buscar y filtrar usuarios</h5>
+
+    <form method="GET" action="/settings/users">
+
+      <div class="row g-3">
+
+        <div class="col-md-12">
+
+          <label>Buscar usuario</label>
+
+          <input type="text"
+            name="search"
+            class="form-control"
+            placeholder="Nombre, usuario o ID"
+            value="<%= filters.search %>">
+
+        </div>
+
+        <div class="col-md-3">
+
+          <label>Periodo</label>
+
+          <select name="period_id" class="form-select">
+
+            <option value="">Todos los periodos</option>
+
+            <% periods.forEach(p => { %>
+
+              <option value="<%= p.id %>"
+                <%= String(p.id) === filters.period_id
+                  ? 'selected' : '' %>>
+
+                <%= p.name %>
+
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+        <div class="col-md-3">
+
+          <label>Año</label>
+
+          <select name="year_id" class="form-select">
+
+            <option value="">Todos los años</option>
+
+            <% years.forEach(y => { %>
+
+              <option value="<%= y.id %>"
+                <%= String(y.id) === filters.year_id
+                  ? 'selected' : '' %>>
+
+                <%= y.year %>
+
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+        <div class="col-md-3">
+
+          <label>Rol</label>
+
+          <select name="role" class="form-select">
+
+            <option value="">Todos los roles</option>
+
+            <% ["ADMIN","CAJERO","STUDENT","PROVEEDOR"].forEach(role => { %>
+
+              <option value="<%= role %>"
+                <%= filters.role === role
+                  ? 'selected' : '' %>>
+
+                <%= role %>
+
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+        <div class="col-md-3">
+
+          <label>Tipo de usuario</label>
+
+          <select name="scope" class="form-select">
+
+            <option value="">Todos</option>
+
+            <option value="linked"
+              <%= filters.scope === 'linked'
+                ? 'selected' : '' %>>
+              Vinculados a alumnos
+            </option>
+
+            <option value="orphan"
+              <%= filters.scope === 'orphan'
+                ? 'selected' : '' %>>
+              STUDENT sobrantes
+            </option>
+
+            <option value="global"
+              <%= filters.scope === 'global'
+                ? 'selected' : '' %>>
+              Personal y proveedores
+            </option>
+
+          </select>
+
+        </div>
+
+      </div>
+
+      <button class="btn btn-primary mt-3">
+        Buscar usuarios
+      </button>
+
+      <a href="/settings/users"
+        class="btn btn-outline-secondary mt-3">
+        Limpiar filtros
+      </a>
+
+    </form>
+
+  </div>
+</div>
+
+<details class="card mb-3">
+
+  <summary class="btn btn-outline-primary">
+    + Agregar usuario
+  </summary>
+
+  <div class="card-body">
+
     <form method="POST" action="/settings/users/new">
+
       <div class="row g-2">
+
         <div class="col-md-4">
-          <input type="text" name="username" class="form-control" placeholder="Usuario" required>
+
+          <input type="text"
+            name="username"
+            class="form-control"
+            placeholder="Usuario"
+            required>
+
         </div>
+
         <div class="col-md-3">
-          <input type="text" name="password" class="form-control" placeholder="Contraseña" required>
+
+          <input type="password"
+            name="password"
+            class="form-control"
+            placeholder="Contraseña"
+            required>
+
         </div>
+
         <div class="col-md-3">
-          <select name="role" class="form-control" required>
+
+          <select name="role" class="form-select" required>
+
             <option value="">Selecciona rol</option>
             <option value="ADMIN">ADMIN</option>
             <option value="CAJERO">CAJERO</option>
             <option value="STUDENT">STUDENT</option>
+            <option value="PROVEEDOR">PROVEEDOR</option>
+
           </select>
+
         </div>
+
         <div class="col-md-2">
-          <button class="btn btn-primary w-100">Agregar usuario</button>
+
+          <button class="btn btn-primary w-100">
+            Agregar usuario
+          </button>
+
         </div>
+
       </div>
+
     </form>
+
   </div>
-</div>
+
+</details>
 
 <div class="card">
+
   <div class="card-body">
-    <table class="table table-striped">
-      <thead>
-        <tr>
-          <th>ID</th>
-          <th>Usuario</th>
-          <th>Rol</th>
-          <th>Estatus</th>
-          <th>Acciones</th>
-        </tr>
-      </thead>
-      <tbody>
 
-      <% users.forEach(user => { %>
+    <h5>Usuarios encontrados: <%= users.length %></h5>
 
-      <tr>
-        <td><%= user.id %></td>
-        <td><%= user.username %></td>
-        <td><%= user.role %></td>
+    <div class="table-responsive">
 
-        <td>
-        <% if(user.active){ %>
-        <span class="badge bg-success">Activo</span>
-        <% } else { %>
-        <span class="badge bg-secondary">Inactivo</span>
-        <% } %>
-        </td>
+      <table class="table table-striped align-middle">
 
-       <td>
-  <div class="d-flex gap-2">
-    <a href="/settings/users/<%= user.id %>/edit" class="btn btn-sm btn-outline-secondary">
-      Editar
-    </a>
+        <thead>
 
-<td>
-<div class="d-flex gap-2">
+          <tr>
 
-<a href="/settings/users/<%= user.id %>/edit" class="btn btn-sm btn-outline-secondary">
-Editar
-</a>
+            <th>
+              <input type="checkbox"
+                id="selectAllUsers"
+                class="form-check-input"
+                aria-label="Seleccionar todos">
+            </th>
 
-<form method="POST" action="/settings/users/<%= user.id %>/toggle">
-<button class="btn btn-sm btn-outline-primary">
-<%= user.active ? "Desactivar" : "Activar" %>
-</button>
-</form>
+            <th>ID</th>
+            <th>Usuario</th>
+            <th>Rol</th>
+            <th>Periodo</th>
+            <th>Año</th>
+            <th>Estatus</th>
+            <th>Acciones</th>
 
-</div>
-</td>
+          </tr>
 
-      </tr>
+        </thead>
+
+        <tbody>
+
+          <% users.forEach(user => { %>
+
+            <tr>
+
+              <td>
+
+                <% if (user.can_delete) { %>
+
+                  <input type="checkbox"
+                    name="user_ids"
+                    value="<%= user.id %>"
+                    form="deleteUsersForm"
+                    class="form-check-input user-checkbox">
+
+                <% } else { %>
+
+                  <span title="Usuario protegido">—</span>
+
+                <% } %>
+
+              </td>
+
+              <td><%= user.id %></td>
+
+              <td>
+
+                <strong><%= user.username %></strong>
+
+                <div class="small text-muted">
+                  <%= user.student_name || '' %>
+                </div>
+
+              </td>
+
+              <td><%= user.role %></td>
+
+              <td>
+                <%= user.period_name || 'Sin periodo' %>
+              </td>
+
+              <td><%= user.year_name || '—' %></td>
+
+              <td>
+
+                <% if (user.active) { %>
+
+                  <span class="badge bg-success">
+                    Activo
+                  </span>
+
+                <% } else { %>
+
+                  <span class="badge bg-secondary">
+                    Inactivo
+                  </span>
+
+                <% } %>
+
+              </td>
+
+              <td>
+
+                <div class="d-flex gap-2">
+
+                  <a href="/settings/users/<%= user.id %>/edit"
+                    class="btn btn-sm btn-outline-secondary">
+                    Editar
+                  </a>
+
+                  <% if (user.role !== "ADMIN") { %>
+
+                    <form method="POST"
+                      action="/settings/users/<%= user.id %>/toggle">
+
+                      <button class="btn btn-sm btn-outline-primary">
+
+                        <%= user.active
+                          ? 'Desactivar'
+                          : 'Activar' %>
+
+                      </button>
+
+                    </form>
+
+                  <% } %>
+
+                </div>
+
+              </td>
+
+            </tr>
+
+          <% }) %>
+
+          <% if (!users.length) { %>
+
+            <tr>
+              <td colspan="8" class="text-center">
+                No se encontraron usuarios.
+              </td>
+            </tr>
+
+          <% } %>
+
+        </tbody>
+
+      </table>
+
+    </div>
+
+    <hr>
+
+    <h5>
+      Usuarios seleccionados:
+      <span id="selectedUsersCount">0</span>
+    </h5>
+
+    <form method="POST"
+      id="deleteUsersForm"
+      action="/settings/users/delete-selected">
+
+      <input type="hidden"
+        name="token"
+        value="<%= deleteToken %>">
+
+      <% Object.entries(filters).forEach(([key,value]) => { %>
+
+        <input type="hidden"
+          name="<%= key %>"
+          value="<%= value %>">
 
       <% }) %>
 
-      </tbody>
-    </table>
+      <div class="alert alert-warning">
+
+        Eliminar usuarios cancela su acceso al portal.
+        No elimina los expedientes ni los pagos de los alumnos.
+
+        Los administradores están protegidos.
+
+      </div>
+
+      <div class="row g-3">
+
+        <div class="col-md-6">
+
+          <label>Contraseña de administrador</label>
+
+          <input type="password"
+            name="password"
+            class="form-control"
+            autocomplete="current-password"
+            required>
+
+        </div>
+
+        <div class="col-md-6">
+
+          <label>Escribe ELIMINAR para confirmar</label>
+
+          <input type="text"
+            name="confirmation"
+            class="form-control"
+            autocomplete="off"
+            required>
+
+        </div>
+
+      </div>
+
+      <button type="submit"
+        id="deleteSelectedButton"
+        class="btn btn-danger mt-3"
+        disabled>
+
+        Eliminar usuarios seleccionados
+
+      </button>
+
+    </form>
+
   </div>
+
 </div>
+
+<script>
+
+  const selectAllUsers =
+    document.getElementById("selectAllUsers");
+
+  const userCheckboxes = Array.from(
+    document.querySelectorAll(".user-checkbox")
+  );
+
+  const selectedUsersCount =
+    document.getElementById("selectedUsersCount");
+
+  const deleteSelectedButton =
+    document.getElementById("deleteSelectedButton");
+
+  function updateSelectedUsers() {
+
+    const selected = userCheckboxes.filter(
+      checkbox => checkbox.checked
+    ).length;
+
+    selectedUsersCount.textContent = selected;
+
+    deleteSelectedButton.disabled = selected === 0;
+
+    selectAllUsers.checked =
+      userCheckboxes.length > 0 &&
+      selected === userCheckboxes.length;
+
+    selectAllUsers.indeterminate =
+      selected > 0 &&
+      selected < userCheckboxes.length;
+
+  }
+
+  selectAllUsers.disabled =
+    userCheckboxes.length === 0;
+
+  selectAllUsers.addEventListener("change", () => {
+
+    userCheckboxes.forEach(checkbox => {
+
+      checkbox.checked = selectAllUsers.checked;
+
+    });
+
+    updateSelectedUsers();
+
+  });
+
+  userCheckboxes.forEach(checkbox => {
+
+    checkbox.addEventListener(
+      "change",
+      updateSelectedUsers
+    );
+
+  });
+
+  updateSelectedUsers();
+
+</script>
