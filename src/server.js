@@ -4294,16 +4294,31 @@ app.get("/settings/graduation",
           };
         }
       }
+const savedCeremonies = await q(`
+  SELECT
+    g.*,
+    c.name AS campus_name,
+    p.name AS period_name,
+    y.year AS graduation_year,
+    TO_CHAR(g.event_date, 'DD/MM/YYYY') AS event_date_text,
+    TO_CHAR(g.event_date + g.event_time, 'HH12:MI AM') AS event_time_text
+  FROM graduation_event_settings g
+  JOIN campuses c ON c.id = g.campus_id
+  JOIN graduation_periods p ON p.id = g.period_id
+  JOIN graduation_years y ON y.id = g.year_id
+  ORDER BY g.event_date DESC, c.name ASC
+`);
 
-      const body = await new Promise((resolve, reject) => {
-        res.render("settings_graduation", {
-          campuses: campuses.rows,
-          periods: periods.rows,
-          years: years.rows,
-          selection,
-          config
-        }, (err, html) => err ? reject(err) : resolve(html));
-      });
+const body = await new Promise((resolve, reject) => {
+  res.render("settings_graduation", {
+    campuses: campuses.rows,
+    periods: periods.rows,
+    years: years.rows,
+    selection,
+    config,
+    savedCeremonies: savedCeremonies.rows
+  }, (err, html) => err ? reject(err) : resolve(html));
+});
 
       render(req, res, "layout", {
         title: "Configuración de graduaciones",
