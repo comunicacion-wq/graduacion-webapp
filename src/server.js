@@ -4831,7 +4831,11 @@ const r = await q(
   render(req,res,"layout", { title:"Adeudos", active:"arrears", body });
 });
 
-app.post("/arrears/send", requireAuth, requireRole("ADMIN"), async (req,res) => {
+app.post("/arrears/send",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("send_bulk_collection"),
+  async (req,res) => {
   // For MVP, use same filters as query string if posted with apply_filters=1
   const filters = {
     campus_id: req.query.campus_id || req.body.campus_id || "",
@@ -14302,7 +14306,12 @@ app.get(
     );
   }
 );
-app.get("/cobranza/preview", requireAuth, async (req, res) => {
+app.get("/cobranza/preview",
+  requireAuth,
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("view_arrears"),
+  requirePermission("send_bulk_collection"),
+  async (req, res) => {
   try {
     const filters = {
       campus_id: req.query.campus_id || "",
