@@ -2,6 +2,7 @@ import multer from "multer";
 import crypto from "crypto";
 import { q, pool } from "./db.js";
 import { requireAuth, requireRole } from "./security.js";
+import { registerPhysicalDeliveryReport } from "./physical_delivery_report.js";
 
 let schemaPromise;
 
