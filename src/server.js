@@ -4412,9 +4412,19 @@ app.post("/arrears/send", requireAuth, requireRole("ADMIN"), async (req,res) => 
       FROM payments WHERE status='CONFIRMED'
       GROUP BY student_id
     ) pay ON pay.student_id=s.id
-    ${where}
-    AND (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) > 0
-    LIMIT 500
+${where}
+
+AND COALESCE(s.billing_active, false) = true
+
+AND COALESCE(s.graduation_active, true) = true
+
+AND COALESCE(s.graduation_status, 'ACTIVE') <> 'REFUNDED'
+
+AND p.id IS NOT NULL
+
+AND (GREATEST(0, COALESCE(s.contracted_package_price, p.cost, 0) - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) > 0
+
+LIMIT 500
     `,
     params
   );
@@ -13761,17 +13771,26 @@ app.get("/cobranza/preview", requireAuth, async (req, res) => {
 
     const { where, params } = studentQueryWhere(filters, req.session.user);
 
-    const conditions = [];
-if (filters.estado === "adeudo") {
-  conditions.push(`
-    (GREATEST(0, p.cost - COALESCE(s.discount_amount, 0)) - COALESCE(pay.total_paid, 0)) > 0
-  `);
-}
+ const conditions = [
+
+  "COALESCE(s.billing_active, false) = true",
+
+  "COALESCE(s.graduation_active, true) = true",
+
+  "COALESCE(s.graduation_status, 'ACTIVE') <> 'REFUNDED'",
+
+  "p.id IS NOT NULL",
+
+  `(GREATEST(
+    0,
+    COALESCE(s.contracted_package_price, p.cost, 0)
+      - COALESCE(s.discount_amount, 0)
+  ) - COALESCE(pay.total_paid, 0)) > 0`
+
+];
 
 if (filters.estado === "pagado") {
-  conditions.push(`
-    (GREATEST(0, p.cost - COALESCE(s.discount_amount, 0)) - COALESCE(pay.total_paid, 0)) = 0
-  `);
+  conditions.push("FALSE");
 }
     if (where) {
       conditions.push(where.replace(/^WHERE\s+/i, ""));
