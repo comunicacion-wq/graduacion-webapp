@@ -1,289 +1,700 @@
 <!doctype html>
 <html lang="es">
+
 <head>
+
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1">
+
   <title><%= title %></title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
- <style>
 
-  :root {
-    --portal-blue: #1769e0;
-    --portal-navy: #102746;
-    --portal-background: #f3f6fb;
-    --portal-text: #172b4d;
-  }
+  <link
+    href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+    rel="stylesheet">
 
-  body {
-    background: var(--portal-background);
-    color: var(--portal-text);
-    font-family: system-ui, -apple-system,
-      BlinkMacSystemFont, "Segoe UI", sans-serif;
-    font-size: 14px;
-  }
+  <style>
 
-  .navbar {
-    min-height: 65px;
-    box-shadow: 0 2px 10px rgba(15, 35, 65, .05);
-  }
-
-  .navbar-brand {
-    color: var(--portal-navy);
-    font-weight: 750;
-    font-size: 21px;
-  }
-
-  .sidebar {
-    min-height: calc(100vh - 65px);
-    background: var(--portal-navy) !important;
-    border-right: none !important;
-    padding: 12px !important;
-  }
-
-  .sidebar .list-group {
-    background: transparent;
-  }
-
-  .sidebar .list-group-item {
-    background: transparent;
-    color: #dce6f5;
-    border: none;
-    padding: 13px 15px;
-    border-radius: 9px !important;
-    margin-bottom: 5px;
-    font-size: 14px;
-    transition: background .2s, color .2s;
-  }
-
-  .sidebar .list-group-item:hover {
-    background: #223e62;
-    color: white;
-  }
-
-  .sidebar .list-group-item.active {
-    background: var(--portal-blue);
-    color: white;
-    font-weight: 600;
-    box-shadow: 0 3px 10px rgba(23, 105, 224, .25);
-  }
-
-  main {
-    min-width: 0;
-  }
-
-  h3 {
-    font-weight: 750;
-    letter-spacing: -.5px;
-    color: var(--portal-navy);
-    margin-bottom: 18px;
-  }
-
-  h4, h5 {
-    font-weight: 650;
-    color: var(--portal-navy);
-  }
-
-  .card {
-    border: 1px solid #e1e7ef;
-    border-radius: 13px;
-    box-shadow: 0 3px 12px rgba(15, 35, 65, .04);
-  }
-
-  .card-body {
-    padding: 20px;
-  }
-
-  .btn {
-    border-radius: 8px;
-    font-weight: 500;
-    transition: background .15s, border-color .15s;
-  }
-
-  .btn-primary {
-    background: var(--portal-blue);
-    border-color: var(--portal-blue);
-  }
-
-  .form-control,
-  .form-select {
-    border-radius: 8px;
-    border-color: #dce3ec;
-    min-height: 40px;
-  }
-
-  .form-label {
-    font-weight: 500;
-  }
-
-  .table {
-    --bs-table-color: #172b4d;
-    vertical-align: middle;
-  }
-
-  .table thead th {
-    background: #edf2f8;
-    font-size: 13px;
-    font-weight: 650;
-    white-space: nowrap;
-  }
-
-  .table td,
-  .table th {
-    padding: 11px;
-  }
-
-  .badge {
-    padding: 6px 9px;
-    border-radius: 7px;
-  }
-
-  .badge-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    display: inline-block;
-  }
-
-  .progress {
-    border-radius: 20px;
-    background: #e6ebf2;
-  }
-
-  .alert {
-    border-radius: 10px;
-  }
-
-  .nav-link.active {
-    font-weight: 600;
-  }
-
-  @media (max-width: 767px) {
-
-    .sidebar {
-      min-height: auto;
+    :root {
+      --itcc-purple: #35106b;
+      --itcc-violet: #7838d5;
+      --itcc-yellow: #ffc400;
+      --itcc-light: #f3eefc;
+      --itcc-text: #281447;
+      --bs-primary-rgb: 86, 34, 163;
     }
 
-    main {
-      padding: 15px !important;
+    body {
+      margin: 0;
+      background: #f3eefc;
+      color: var(--itcc-text);
+      font-family: system-ui, -apple-system,
+        BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 14px;
+    }
+
+    .portal-shell {
+      display: grid;
+      grid-template-columns: 235px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    .portal-sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 20px 12px;
+      background: linear-gradient(
+        155deg,
+        #39166b 0%,
+        #21083e 55%,
+        #5920a0 100%
+      );
+      color: white;
+      box-shadow: 5px 0 20px rgba(53,16,107,.12);
+    }
+
+    .portal-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: white;
+      text-decoration: none;
+      padding: 12px 6px 25px;
+    }
+
+    .portal-brand strong {
+      display: block;
+      font-size: 18px;
+      line-height: 1.2;
+    }
+
+    .portal-brand small {
+      color: #ded0f7;
+      font-size: 11px;
+    }
+
+    .portal-brand svg {
+      width: 33px;
+      height: 33px;
+      flex-shrink: 0;
+    }
+
+    .portal-menu a {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 12px;
+      margin-bottom: 5px;
+      color: #eee5fc;
+      text-decoration: none;
+      border-radius: 12px;
+      font-weight: 500;
+      transition: background .2s;
+    }
+
+    .portal-menu a svg {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .portal-menu a:hover {
+      background: rgba(255,255,255,.10);
+      color: white;
+    }
+
+    .portal-menu a.active {
+      color: white;
+      font-weight: 700;
+      background: linear-gradient(
+        135deg, #9a62ef, #6024b5
+      );
+      box-shadow:
+        inset 0 1px 2px rgba(255,255,255,.6),
+        0 4px 15px rgba(148,70,255,.35);
+      border-left: 4px solid #ffc400;
+    }
+
+    .portal-workspace {
+      min-width: 0;
+    }
+
+    .portal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 18px 24px;
+      background: rgba(255,255,255,.65);
+      border-bottom: 1px solid #e5dcf5;
+    }
+
+    .portal-header-title {
+      font-size: 23px;
+      font-weight: 750;
+      line-height: 1.2;
+      color: #35106b;
+    }
+
+    .portal-user {
+      background: #eae0fa;
+      color: #35106b;
+      padding: 9px 13px;
+      border-radius: 20px;
+      font-weight: 600;
+    }
+
+    .portal-main {
+      padding: 22px;
+      min-width: 0;
+    }
+
+    .portal-hero {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 150px;
+      padding: 22px 28px;
+      margin-bottom: 22px;
+      border-radius: 22px;
+      color: white;
+      background: linear-gradient(
+        120deg,
+        #35106b,
+        #6931ba 55%,
+        #35106b
+      );
+      box-shadow: 0 8px 22px rgba(53,16,107,.17);
+    }
+
+    .portal-hero::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      right: -60px;
+      top: -130px;
+      width: 500px;
+      height: 300px;
+      border: 2px solid rgba(218,178,255,.55);
+      border-radius: 50%;
+      transform: rotate(-25deg);
+      box-shadow: 0 0 25px rgba(192,130,255,.35);
+    }
+
+    .portal-hero h2 {
+      font-size: clamp(25px, 3vw, 38px);
+      font-weight: 800;
+      margin-bottom: 5px;
+    }
+
+    .portal-hero h2 span {
+      color: #ffc400;
+    }
+
+    .portal-hero p {
+      margin-bottom: 0;
+      color: #f1e8ff;
+      font-size: 15px;
+    }
+
+    .portal-hero-art {
+      width: 200px;
+      max-width: 32%;
+      filter: drop-shadow(
+        0 12px 10px rgba(25,0,60,.3)
+      );
+    }
+
+    h3, h4, h5 {
+      color: #35106b;
+      font-weight: 700;
+    }
+
+    .card {
+      border: 1px solid #e8e0f3;
+      border-radius: 16px;
+      box-shadow: 0 4px 14px rgba(53,16,107,.06);
     }
 
     .card-body {
-      padding: 15px;
+      padding: 20px;
     }
 
-  }
+    .portal-dashboard > h3:first-of-type {
+      display: none;
+    }
 
-</style>
+    .portal-dashboard .dash-card {
+      border: 1px solid rgba(255,255,255,.95);
+      border-radius: 19px;
+      box-shadow:
+        0 7px 18px rgba(84,43,145,.10),
+        inset 0 1px 2px white;
+    }
+
+    .portal-dashboard .dash-value {
+      font-size: clamp(24px, 2.1vw, 32px);
+      font-weight: 800;
+    }
+
+    .portal-dashboard > .row.g-3.mb-4
+      > div:nth-child(-n+2) > .dash-card {
+
+      background: linear-gradient(
+        145deg, #ffffff, #eee3ff
+      ) !important;
+
+    }
+
+    .portal-dashboard .dash-donut {
+      box-shadow:
+        0 6px 15px rgba(85,36,170,.18),
+        inset 0 2px 7px rgba(255,255,255,.9);
+      border: 1px solid #e2d5f6;
+    }
+
+    .portal-dashboard .dash-donut-center {
+      background: #faf7ff;
+      box-shadow: inset 0 2px 7px #dfd3f3;
+    }
+
+    .btn {
+      border-radius: 10px;
+      font-weight: 600;
+    }
+
+    .btn-primary {
+      --bs-btn-bg: #7135c4;
+      --bs-btn-border-color: #7135c4;
+      --bs-btn-hover-bg: #50208e;
+      --bs-btn-hover-border-color: #50208e;
+      --bs-btn-active-bg: #35106b;
+      --bs-btn-active-border-color: #35106b;
+    }
+
+    .btn-outline-primary {
+      --bs-btn-color: #7135c4;
+      --bs-btn-border-color: #7135c4;
+      --bs-btn-hover-bg: #7135c4;
+      --bs-btn-hover-border-color: #7135c4;
+    }
+
+    .portal-dashboard > form .btn-secondary {
+      background: linear-gradient(
+        135deg, #9553ed, #5920a0
+      );
+      border: 1px solid #9d6cde;
+      box-shadow: 0 4px 10px #d8c4f0;
+    }
+
+    .portal-dashboard a[href="/finance/collect"] {
+      background: linear-gradient(
+        145deg, #ffe477, #ffc400
+      );
+      color: #35106b;
+      border: 1px solid #efb900;
+      box-shadow: 0 4px 10px rgba(231,167,0,.2);
+    }
+
+    .form-control,
+    .form-select {
+      border-radius: 10px;
+      border-color: #dcd1ee;
+      min-height: 40px;
+    }
+
+    .form-control:focus,
+    .form-select:focus {
+      border-color: #a376de;
+      box-shadow: 0 0 0 .2rem rgba(113,53,196,.12);
+    }
+
+    .table {
+      vertical-align: middle;
+      --bs-table-color: #281447;
+    }
+
+    .table thead th {
+      background: #eee6fa;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .table td,
+    .table th {
+      padding: 11px;
+    }
+
+    .progress {
+      border-radius: 30px;
+      background: #e5dcf5;
+      box-shadow: inset 0 1px 4px rgba(53,16,107,.12);
+    }
+
+    .progress-bar {
+      border-radius: 30px;
+    }
+
+    .badge-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .alert {
+      border-radius: 12px;
+    }
+
+    @media (max-width: 991px) {
+
+      .portal-shell {
+        grid-template-columns: 205px minmax(0,1fr);
+      }
+
+      .portal-main {
+        padding: 16px;
+      }
+
+    }
+
+    @media (max-width: 767px) {
+
+      .portal-shell {
+        display: block;
+      }
+
+      .portal-sidebar {
+        position: relative;
+        height: auto;
+      }
+
+      .portal-brand {
+        padding-bottom: 10px;
+      }
+
+      .portal-header {
+        padding: 15px;
+      }
+
+      .portal-hero {
+        padding: 18px;
+        min-height: 120px;
+      }
+
+      .portal-hero-art {
+        width: 110px;
+      }
+
+      .portal-main {
+        padding: 13px;
+      }
+
+    }
+
+  </style>
+
 </head>
+
 <body>
-<nav class="navbar navbar-expand-lg bg-white border-bottom">
-  <div class="container-fluid">
-<a class="navbar-brand d-flex align-items-center gap-2"
-   href="/">
 
-  <span style="font-size:28px;">🎓</span>
+<%
 
-  <div>
+const permissions = user?.permissions || {};
 
-    <div style="font-size:19px; line-height:1.1;">
-      Graduación ITCC
-    </div>
+const isAdmin = user?.role === "ADMIN";
 
-    <div style="font-size:11px;
-      font-weight:400;
-      color:#64748b;">
+const can = key =>
+  isAdmin || permissions[key] === true;
 
-      Sistema de gestión de graduaciones
+const navIcons = {
 
-    </div>
+  dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
 
-  </div>
+  school: '<path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11v6c4 3 8 3 12 0v-6M22 9v7"/>',
 
-</a>
-    <div class="d-flex align-items-center gap-3">
-      <a class="btn btn-outline-secondary btn-sm" href="/notifications">🔔 Notificaciones</a>
-      <% if (user) { %>
-        <span class="text-muted small">👤 <%= user.username %> (<%= user.role %>)</span>
-        <a class="btn btn-outline-danger btn-sm" href="/logout">Salir</a>
-      <% } %>
-    </div>
-  </div>
-</nav>
+  finance: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v6c0 4 16 4 16 0v-6"/>',
 
-<div class="container-fluid">
-  <div class="row">
-   <aside class="col-12 col-md-3 col-lg-2 bg-white border-end sidebar p-0">
-  <div class="list-group list-group-flush">
+  card: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/>',
 
-    <%
-      const permissions = user?.permissions || {};
-      const isAdmin = user?.role === "ADMIN";
+  chart: '<path d="M4 20V12h3v8M10 20V8h3v12M16 20V3h3v17"/>',
 
-      const can = (key) => {
-        return isAdmin || permissions[key] === true;
-      };
-    %>
+  users: '<circle cx="9" cy="8" r="3"/><path d="M2 21v-3c0-6 14-6 14 0v3M17 5a3 3 0 0 1 0 6M18 15c3 0 4 2 4 5"/>',
 
-    <a class="list-group-item list-group-item-action <%= active==='dashboard'?'active':'' %>" href="/">Dashboard</a>
+  file: '<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h8"/>',
 
-    <% if (can('view_students') || can('create_students')) { %>
-      <a class="list-group-item list-group-item-action <%= active==='students'?'active':'' %>" href="/students">Control escolar</a>
-    <% } %>
+  box: '<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/>',
 
-    <% if (can('create_payments')) { %>
-      <a class="list-group-item list-group-item-action <%= active==='payments'?'active':'' %>" href="/finance/collect">Finanzas</a>
-    <% } %>
+  clipboard: '<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="2" width="6" height="5" rx="1"/><path d="M8 12h8M8 16h8"/>',
 
-    <% if (can('view_arrears') || can('send_collection')) { %>
-      <a class="list-group-item list-group-item-action <%= active==='arrears'?'active':'' %>" href="/arrears">Adeudos / Cobranza</a>
-    <% } %>
+  shield: '<path d="m12 2 9 4v6c0 5-5 8-9 10-4-2-9-5-9-10V6z"/><path d="m8 12 3 3 5-6"/>',
 
-    <% if (isAdmin) { %>
-      <a class="list-group-item list-group-item-action <%= active==='expenses'?'active':'' %>" href="/expenses">Gastos</a>
-      <a class="list-group-item list-group-item-action <%= active==='expense_contacts'?'active':'' %>" href="/settings/expense-contacts">Proveedores</a>
-    <% } %>
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3"/>'
 
-<% if (can('view_reports')) { %>
+};
 
-  <a
-    class="list-group-item list-group-item-action <%= active==='reports'?'active':'' %>"
-    href="/reports"
-  >
-    Reportes
-  </a>
+const navIcon = key =>
+  '<svg viewBox="0 0 24 24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.7" ' +
+  'stroke-linecap="round" stroke-linejoin="round" ' +
+  'aria-hidden="true">' +
+  navIcons[key] +
+  '</svg>';
 
-  <a
-    class="list-group-item list-group-item-action ps-4 <%= active==='report_packages'?'active':'' %>"
-    href="/reports/packages"
-  >
-    ↳ Reporte de paquetes
-  </a>
+const menu = [
 
-<% } %>
+  ["Dashboard", "/", "dashboard",
+    "dashboard", true],
 
-    <a class="list-group-item list-group-item-action <%= active==='requests'?'active':'' %>" href="/requests">Solicitudes</a>
+  ["Control escolar", "/students", "students",
+    "school", can("view_students") ||
+      can("create_students")],
 
-    <% if (can('view_audit')) { %>
-      <a class="list-group-item list-group-item-action <%= active==='audit'?'active':'' %>" href="/audit">Auditoría</a>
-    <% } %>
+  ["Finanzas", "/finance/collect", "payments",
+    "finance", can("create_payments")],
 
-    <% if (can('view_settings')) { %>
-      <a class="list-group-item list-group-item-action <%= active==='settings'?'active':'' %>" href="/settings">Ajustes</a>
-    <% } %>
+  ["Adeudos / Cobranza", "/arrears", "arrears",
+    "card", can("view_arrears") ||
+      can("send_collection")],
 
-  </div>
-</aside>
-    <main class="col-12 col-md-9 col-lg-10 p-4">
+  ["Gastos", "/expenses", "expenses",
+    "chart", isAdmin],
+
+  ["Proveedores", "/settings/expense-contacts",
+    "expense_contacts", "users", isAdmin],
+
+  ["Reportes", "/reports", "reports",
+    "file", can("view_reports")],
+
+  ["Reporte de paquetes", "/reports/packages",
+    "report_packages", "box", can("view_reports")],
+
+  ["Solicitudes", "/requests", "requests",
+    "clipboard", true],
+
+  ["Auditoría", "/audit", "audit",
+    "shield", can("view_audit")],
+
+  ["Ajustes", "/settings", "settings",
+    "settings", can("view_settings")]
+
+];
+
+%>
+
+<div class="portal-shell">
+
+  <aside class="portal-sidebar sidebar">
+
+    <a class="portal-brand" href="/">
+
+      <%- navIcon("school") %>
+
+      <div>
+
+        <strong>Graduación ITCC</strong>
+
+        <small>Gestión de graduación y cobranza</small>
+
+      </div>
+
+    </a>
+
+    <button type="button"
+      class="btn btn-outline-light d-md-none w-100 mb-3"
+      data-bs-toggle="collapse"
+      data-bs-target="#portalMenu">
+
+      Menú de navegación
+
+    </button>
+
+    <nav id="portalMenu"
+      class="portal-menu collapse d-md-block">
+
+      <% menu.filter(item => item[4]).forEach(item => { %>
+
+        <a href="<%= item[1] %>"
+          class="<%= active === item[2] ? 'active' : '' %>">
+
+          <%- navIcon(item[3]) %>
+
+          <span><%= item[0] %></span>
+
+        </a>
+
+      <% }) %>
+
+    </nav>
+
+  </aside>
+
+  <div class="portal-workspace">
+
+    <header class="portal-header">
+
+      <div>
+
+        <div class="portal-header-title">
+          <%= title %>
+        </div>
+
+        <small class="text-muted">
+          Sistema de gestión de graduaciones
+        </small>
+
+      </div>
+
+      <div class="d-flex align-items-center
+        flex-wrap gap-2">
+
+        <a href="/notifications"
+          class="btn btn-outline-primary btn-sm">
+
+          Notificaciones
+
+        </a>
+
+        <% if (user) { %>
+
+          <span class="portal-user">
+            <%= user.username %>
+            (<%= user.role %>)
+          </span>
+
+          <a href="/logout"
+            class="btn btn-outline-danger btn-sm">
+
+            Salir
+
+          </a>
+
+        <% } %>
+
+      </div>
+
+    </header>
+
+    <main class="portal-main
+      <%= active === 'dashboard'
+        ? 'portal-dashboard' : '' %>">
+
       <% if (flash && flash.length) { %>
+
         <% flash.forEach(f => { %>
-          <div class="alert alert-<%= f.type %>"><%= f.msg %></div>
+
+          <div class="alert alert-<%= f.type %>">
+            <%= f.msg %>
+          </div>
+
         <% }) %>
+
       <% } %>
+
+      <% if (active === "dashboard") { %>
+
+        <section class="portal-hero">
+
+          <div>
+
+            <h2>Graduación <span>ITCC</span></h2>
+
+            <p>
+              Gestión académica, financiera
+              y de cobranza.
+            </p>
+
+          </div>
+
+          <svg class="portal-hero-art"
+            viewBox="0 0 240 160"
+            aria-hidden="true">
+
+            <defs>
+
+              <linearGradient id="capPurple"
+                x1="0" y1="0" x2="1" y2="1">
+
+                <stop stop-color="#b988ff"/>
+                <stop offset=".5" stop-color="#8547dc"/>
+                <stop offset="1" stop-color="#42117c"/>
+
+              </linearGradient>
+
+              <linearGradient id="bookPurple">
+
+                <stop stop-color="#6533ab"/>
+                <stop offset="1" stop-color="#a974ee"/>
+
+              </linearGradient>
+
+            </defs>
+
+            <ellipse cx="120" cy="135"
+              rx="108" ry="17"
+              fill="none"
+              stroke="#ffcf4d"
+              stroke-width="2"
+              opacity=".65"/>
+
+            <rect x="37" y="115"
+              width="165" height="25" rx="6"
+              fill="url(#bookPurple)"/>
+
+            <rect x="47" y="119"
+              width="145" height="16" rx="3"
+              fill="#e8d9ff"/>
+
+            <rect x="51" y="95"
+              width="137" height="20" rx="5"
+              fill="#c4a1ff"/>
+
+            <path d="M65 51v43
+              Q120 119 175 94V51Z"
+              fill="#41117d"/>
+
+            <path d="M12 50L120 9
+              228 50 120 91Z"
+              fill="url(#capPurple)"
+              stroke="#d1aaff"
+              stroke-width="1.5"/>
+
+            <path d="M120 50L192 66V109"
+              fill="none"
+              stroke="#ffc400"
+              stroke-width="5"
+              stroke-linecap="round"/>
+
+            <ellipse cx="120" cy="50"
+              rx="9" ry="5" fill="#ffc400"/>
+
+            <path d="M187 107h10l4 23h-18z"
+              fill="#ffce39"/>
+
+          </svg>
+
+        </section>
+
+      <% } %>
+
       <%- body %>
+
     </main>
+
   </div>
+
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script
+  src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js">
+</script>
+
 </body>
 </html>
