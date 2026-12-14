@@ -663,9 +663,113 @@ if (user.role === "ADMIN") {
 
   ]);
 
-  ticketMetrics = ticketResult.rows[0];
+ticketMetrics = ticketResult.rows[0];
 
 }
+
+const periodScope = studentQueryWhere(
+  { ...filters, period_id: "" },
+  user
+);
+
+const periodResult = await q(`
+
+  WITH period_data AS (
+
+    SELECT
+
+      gp.id AS period_id,
+      gp.name AS period_name,
+      gy.year AS year_name,
+
+      (
+        COALESCE(s.billing_active, false)
+        AND COALESCE(s.graduation_active, true)
+        AND COALESCE(s.graduation_status, 'ACTIVE')
+          <> 'REFUNDED'
+        AND p.id IS NOT NULL
+      ) AS in_billing,
+
+      GREATEST(
+        0,
+        COALESCE(
+          s.contracted_package_price,
+          p.cost,
+          0
+        ) - COALESCE(s.discount_amount, 0)
+      ) AS total_due,
+
+      COALESCE(pay.total_paid, 0) AS total_paid
+
+    FROM students s
+
+    JOIN graduation_periods gp
+      ON gp.id = s.period_id
+
+    JOIN graduation_years gy
+      ON gy.id = s.year_id
+
+    LEFT JOIN packages p
+      ON p.id = s.package_id
+
+    LEFT JOIN (
+
+      SELECT
+        student_id,
+        SUM(amount) AS total_paid
+
+      FROM payments
+
+      WHERE status = 'CONFIRMED'
+
+      GROUP BY student_id
+
+    ) pay ON pay.student_id = s.id
+
+    ${periodScope.where}
+    ${extraScope}
+
+  )
+
+  SELECT
+
+    period_id,
+    period_name,
+    year_name,
+
+    COUNT(*)::int AS total_students,
+
+    COUNT(*) FILTER (
+      WHERE in_billing
+    )::int AS billing_students,
+
+    COUNT(*) FILTER (
+      WHERE in_billing
+        AND total_paid >= total_due
+    )::int AS paid,
+
+    COUNT(*) FILTER (
+      WHERE in_billing
+        AND total_paid < total_due
+    )::int AS arrears,
+
+    COALESCE(
+      SUM(
+        GREATEST(0, total_due - total_paid)
+      ) FILTER (
+        WHERE in_billing
+      ), 0
+    ) AS total_balance
+
+  FROM period_data
+
+  GROUP BY period_id, period_name, year_name
+
+  ORDER BY year_name DESC, period_id ASC
+
+`, periodScope.params);
+
+const periodMetrics = periodResult.rows;
 
       const campuses = user.role === "CAJERO"
         ? cats.campuses.filter(c =>
@@ -685,7 +789,8 @@ res.render("dashboard", {
   metrics,
   campusMetrics,
   financial,
-  ticketMetrics
+  ticketMetrics,
+  periodMetrics
 
 }, (err, html) => {
 
