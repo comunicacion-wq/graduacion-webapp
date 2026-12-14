@@ -5,8 +5,7 @@ import { requireAuth, requireRole } from "./security.js";
 import { registerPhysicalDeliveryReport } from "./physical_delivery_report.js";
 
 let schemaPromise;
-
-function ensureDeliveryTables() {
+export function ensureDeliveryTables() {
 
   if (!schemaPromise) {
 
