@@ -303,31 +303,82 @@ if (filters.q) {
 }
 
 async function computeMetrics(filters, user) {
-  const { where, params } = studentQueryWhere(filters, user);
-  const rows = await q(
-    `
-    SELECT
-  COUNT(*)::int as total_students,
-  SUM(CASE WHEN (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) <= 0 THEN 1 ELSE 0 END)::int as paid,
-  SUM(CASE WHEN (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) > 0 THEN 1 ELSE 0 END)::int as arrears,
-  SUM(COALESCE(pay.total_paid,0))::numeric as total_collected,
-  SUM(GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as total_balance
-    FROM students s
-    LEFT JOIN packages p ON p.id = s.package_id
-    LEFT JOIN (
-      SELECT student_id, COALESCE(SUM(amount),0) as total_paid
-      FROM payments
-      WHERE status='CONFIRMED'
-      GROUP BY student_id
-    ) pay ON pay.student_id = s.id
-${where}
-AND COALESCE(s.billing_active, false) = true
-    `,
-    params
-  );
-return rows.rows[0] || { total_students:0, paid:0, arrears:0, total_collected:0, total_balance:0 };
-}
 
+  const { where, params } =
+    studentQueryWhere(filters, user);
+
+  const balance = `
+    GREATEST(
+      0,
+      COALESCE(s.contracted_package_price, p.cost, 0)
+        - COALESCE(s.discount_amount, 0)
+    ) - COALESCE(pay.total_paid, 0)
+  `;
+
+  const estadoCondition =
+    filters.estado === "adeudo"
+      ? `AND (${balance}) > 0`
+      : filters.estado === "pagado"
+        ? `AND (${balance}) <= 0`
+        : "";
+
+  const rows = await q(`
+
+    SELECT
+
+      COUNT(*)::int AS total_students,
+
+      COUNT(*) FILTER (
+        WHERE (${balance}) <= 0
+      )::int AS paid,
+
+      COUNT(*) FILTER (
+        WHERE (${balance}) > 0
+      )::int AS arrears,
+
+      COALESCE(
+        SUM(COALESCE(pay.total_paid, 0)), 0
+      ) AS total_collected,
+
+      COALESCE(
+        SUM(GREATEST(0, ${balance})), 0
+      ) AS total_balance
+
+    FROM students s
+
+    LEFT JOIN packages p
+      ON p.id = s.package_id
+
+    LEFT JOIN (
+
+      SELECT student_id, SUM(amount) AS total_paid
+
+      FROM payments
+
+      WHERE status = 'CONFIRMED'
+
+      GROUP BY student_id
+
+    ) pay ON pay.student_id = s.id
+
+    ${where}
+
+    AND COALESCE(s.billing_active, false) = true
+
+    AND COALESCE(s.graduation_active, true) = true
+
+    AND COALESCE(s.graduation_status, 'ACTIVE')
+      <> 'REFUNDED'
+
+    AND p.id IS NOT NULL
+
+    ${estadoCondition}
+
+  `, params);
+
+  return rows.rows[0];
+
+}
 async function getTemplate(code) {
   const r = await q(`SELECT * FROM message_templates WHERE code=$1 AND active=true`, [code]);
   return r.rows[0];
@@ -4291,11 +4342,16 @@ if (filters.estado === "pagado") {
   `;
 }
 
-let finalWhere = where;
+let finalWhere = `${where}
+  AND COALESCE(s.billing_active, false) = true
+  AND COALESCE(s.graduation_active, true) = true
+  AND COALESCE(s.graduation_status, 'ACTIVE') <> 'REFUNDED'
+  AND p.id IS NOT NULL
+`;
 
 if (estadoCondition) {
   if (where && where.trim()) {
-    finalWhere = `${where} ${estadoCondition}`;
+finalWhere = `${finalWhere} ${estadoCondition}`;
   } else {
     finalWhere = `WHERE ${estadoCondition.replace(/^AND\s+/i, "")}`;
   }
