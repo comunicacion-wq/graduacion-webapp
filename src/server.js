@@ -7983,7 +7983,11 @@ app.get("/reports", requireAuth, async (req,res) => {
   const body = "<h3>Reportes</h3><p class='text-muted'>En este MVP, usa Dashboard/Adeudos para métricas por filtros. Próximo paso: reportes detallados + exportación.</p>";
   render(req,res,"layout", { title:"Reportes", active:"reports", body });
 });
-app.get("/expenses", requireAuth, async (req, res) => {
+app.get("/expenses",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("view_expenses"),
+  async (req, res) => {
 
   const user = req.session.user;
 
@@ -8115,7 +8119,11 @@ app.get("/expenses", requireAuth, async (req, res) => {
   });
 });
 
-app.get("/expenses/new", requireAuth, async (req, res) => {
+app.get("/expenses/new",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("create_expenses"),
+  async (req, res) => {
 const contacts = await q(`SELECT id, full_name FROM expense_contacts ORDER BY full_name ASC`);
   const periods = await q(`SELECT id, name FROM graduation_periods WHERE active = true ORDER BY id ASC`);
   const years = await q(`SELECT id, year FROM graduation_years WHERE active = true ORDER BY id ASC`);
@@ -8200,7 +8208,12 @@ const contacts = await q(`SELECT id, full_name FROM expense_contacts ORDER BY fu
   });
 });
 
-app.get("/expenses/export", requireAuth, async (req, res) => {
+app.get("/expenses/export",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("view_expenses"),
+  requirePermission("export_expenses"),
+  async (req, res) => {
 
   const user = req.session.user;
 
@@ -8283,7 +8296,11 @@ app.get("/expenses/export", requireAuth, async (req, res) => {
   });
 });
 
-app.get("/expenses/:id", requireAuth, async (req, res) => {
+app.get("/expenses/:id",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("view_expenses"),
+  async (req, res) => {
   const id = Number(req.params.id);
 
   if (!id || Number.isNaN(id)) {
@@ -8393,7 +8410,12 @@ app.get("/expenses/:id", requireAuth, async (req, res) => {
     body
   });
 });
-  app.post("/expenses/new", requireAuth, upload.single("comprobante"), async (req, res) => {
+app.post("/expenses/new",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("create_expenses"),
+  upload.single("comprobante"),
+  async (req, res) => {
   const { expense_date, period_id, year_id, contact_id, concept, amount, notes } = req.body;
  const evidence_path = req.file ? req.file.path : null;
 
@@ -8425,7 +8447,10 @@ app.get("/expenses/:id", requireAuth, async (req, res) => {
 
   res.redirect("/expenses");
 });
-app.post("/expenses/:id/delete", requireAuth, async (req, res) => {
+app.post("/expenses/:id/delete",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
   const id = Number(req.params.id);
 
   await q(`DELETE 
@@ -8435,8 +8460,12 @@ FROM expenses WHERE id = $1`, [id]);
   res.redirect("/expenses");
 });
 
-
-app.get("/expenses/export/download", requireAuth, async (req, res) => {
+app.get("/expenses/export/download",
+  requireAuth,
+  requireRole("ADMIN"),
+  requirePermission("view_expenses"),
+  requirePermission("export_expenses"),
+  async (req, res) => {
 
   const user = req.session.user;
 
