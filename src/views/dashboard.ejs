@@ -825,3 +825,157 @@ campusRows.sort((a, b) =>
 </div>
 
 <% } %>
+<% if (typeof ticketMetrics !== 'undefined' && ticketMetrics) { %>
+
+<%
+
+const ticketAvailable = Number(ticketMetrics.available);
+const ticketUsed = Number(ticketMetrics.used);
+
+const ticketPct = percentage(
+  ticketUsed,
+  ticketAvailable + ticketUsed
+);
+
+const ticketCards = [
+
+  ["Boletos generados",
+    ticketMetrics.total,
+    "#edf5ff", "text-primary"],
+
+  ["Disponibles",
+    ticketMetrics.available,
+    "#edf5ff", "text-primary"],
+
+  ["Acreditados",
+    ticketMetrics.used,
+    "#ecf9f0", "text-success"],
+
+  ["Cancelados",
+    ticketMetrics.cancelled,
+    "#fff0f0", "text-danger"]
+
+];
+
+%>
+
+<div class="card dash-card mt-4 mb-4">
+
+  <div class="card-body">
+
+    <h4>Control de boletos de graduación</h4>
+
+    <p class="text-muted small">
+      Estadísticas de generación y acreditación
+      de boletos.
+    </p>
+
+    <div class="row g-3">
+
+      <% ticketCards.forEach(item => { %>
+
+        <div class="col-6 col-xl-3">
+
+          <div class="card dash-card"
+            style="background:<%= item[2] %>;">
+
+            <div class="card-body">
+
+              <small><%= item[0] %></small>
+
+              <div class="dash-value <%= item[3] %>">
+
+                <%= Number(item[1] || 0)
+                  .toLocaleString("es-MX") %>
+
+              </div>
+
+            </div>
+
+          </div>
+
+        </div>
+
+      <% }) %>
+
+    </div>
+
+    <hr>
+
+    <div class="row g-3">
+
+      <div class="col-md-4">
+
+        <small>Boletos incluidos generados</small>
+
+        <div class="fs-3 fw-bold text-primary">
+          <%= ticketMetrics.included %>
+        </div>
+
+      </div>
+
+      <div class="col-md-4">
+
+        <small>Boletos extra generados</small>
+
+        <div class="fs-3 fw-bold text-primary">
+          <%= ticketMetrics.extra %>
+        </div>
+
+      </div>
+
+      <div class="col-md-4">
+
+        <small>Alumnos con boletos generados</small>
+
+        <div class="fs-3 fw-bold">
+          <%= ticketMetrics.students_with_tickets %>
+        </div>
+
+      </div>
+
+    </div>
+
+    <hr>
+
+    <div class="d-flex
+      justify-content-between align-items-center">
+
+      <h5>Avance de acreditación</h5>
+
+      <div class="fs-2 fw-bold text-success">
+        <%= ticketPct %>%
+      </div>
+
+    </div>
+
+    <div class="progress mt-3 mb-2"
+      style="height:18px;">
+
+      <div class="progress-bar bg-success"
+        style="width:<%= ticketPct %>%;">
+
+      </div>
+
+    </div>
+
+    <p class="text-muted small">
+
+      <%= ticketUsed %> de
+      <%= ticketAvailable + ticketUsed %>
+      boletos acreditados.
+
+    </p>
+
+    <a href="/tickets/access-control"
+      class="btn btn-outline-primary mt-2">
+
+      Ver panel de control de acceso
+
+    </a>
+
+  </div>
+
+</div>
+
+<% } %>
