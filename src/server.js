@@ -10145,6 +10145,22 @@ app.get("/portal/tickets", requireStudentPortal, async (req, res) => {
   if (!info) {
     return res.status(404).send("Alumno no encontrado");
   }
+    // CONTROL DE PUBLICACION EN PORTAL ESTUDIANTIL
+
+  const publication =
+    await getTicketPublicationSettings();
+
+  if (!publication.portal_enabled) {
+
+    return res.render("portal_tickets", {
+      student: info.student,
+      totals: info.totals,
+      tickets: [],
+      publicationEnabled: false,
+      developmentMode: canUseDevelopmentModules(studentId)
+    });
+
+  }
 // ==========================================
 // BLOQUEAR BOLETOS SI EXISTE SALDO PENDIENTE
 // ==========================================
@@ -10620,6 +10636,21 @@ app.get([
 
   async (req, res) => {
     try {
+
+      // CONTROL EXCLUSIVO DEL PORTAL ESTUDIANTIL
+
+      if (!req.params.token) {
+
+        const publication =
+          await getTicketPublicationSettings();
+
+        if (!publication.portal_enabled) {
+
+          return res.redirect("/portal/tickets");
+
+        }
+
+      }
 
       if (req.params.token) {
         res.setHeader("Cache-Control", "no-store");
