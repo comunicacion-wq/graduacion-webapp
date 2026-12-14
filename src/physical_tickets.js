@@ -283,15 +283,15 @@ async function appendStudentTickets(
     doc.fillColor("#23163B")
       .font("Helvetica");
 
-    fitText(
+     fitText(
 
       doc,
 
       information.join("\n"),
 
-      x + 124, y + 36,
+      x + 124, y + 33,
 
-      320, 99, 10, 8
+      320, 105, 10, 6
 
     );
 
