@@ -353,8 +353,13 @@ function localDate(value) {
   }).format(new Date(value));
 
 }
-
 export function registerPhysicalDeliveries(app, render) {
+
+  registerPhysicalDeliveryReport(
+    app,
+    render,
+    ensureDeliveryTables
+  );
 
   // CONSULTAR EXPEDIENTE E HISTORIAL
 
