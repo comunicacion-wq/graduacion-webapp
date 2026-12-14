@@ -335,6 +335,81 @@ const money = value =>
   </div>
 
 </div>
+<%
+
+const dashboardAlerts = [];
+
+if (registered > billing) {
+
+  dashboardAlerts.push({
+    title: (registered - billing) +
+      " alumnos fuera de cobranza",
+    description: "Revisar expedientes y paquetes.",
+    color: "warning"
+  });
+
+}
+
+if (arrears > 0) {
+
+  dashboardAlerts.push({
+    title: arrears + " alumnos con adeudo",
+    description: "Saldo pendiente: " +
+      money(metrics.total_balance),
+    color: "danger"
+  });
+
+}
+
+if (
+  typeof ticketMetrics !== "undefined" &&
+  ticketMetrics &&
+  Number(ticketMetrics.available) > 0
+) {
+
+  dashboardAlerts.push({
+    title: ticketMetrics.available +
+      " boletos disponibles",
+    description: "Pendientes de acreditación.",
+    color: "primary"
+  });
+
+}
+
+%>
+
+<div class="card dash-card mb-4">
+
+  <div class="card-body">
+
+    <h5>Alertas rápidas</h5>
+
+    <% dashboardAlerts.forEach(item => { %>
+
+      <div class="alert alert-<%= item.color %> mb-2">
+
+        <strong><%= item.title %></strong>
+
+        <div class="small">
+          <%= item.description %>
+        </div>
+
+      </div>
+
+    <% }) %>
+
+    <% if (!dashboardAlerts.length) { %>
+
+      <p class="text-muted mb-0">
+        Sin pendientes detectados en estos indicadores.
+      </p>
+
+    <% } %>
+
+  </div>
+
+</div>
+
 <div class="d-flex gap-2 flex-wrap">
 
   <a
@@ -973,6 +1048,135 @@ const ticketCards = [
       Ver panel de control de acceso
 
     </a>
+
+  </div>
+
+</div>
+
+<% } %>
+<% if (typeof periodMetrics !== "undefined") { %>
+
+<div class="card dash-card mt-4 mb-4">
+
+  <div class="card-body">
+
+    <h4>Comparativa por cuatrimestre</h4>
+
+    <p class="text-muted small">
+
+      Comparación de alumnos activos por periodo,
+      respetando los filtros de año y campus.
+
+    </p>
+
+    <div class="table-responsive">
+
+      <table class="table table-hover align-middle">
+
+        <thead class="table-light">
+
+          <tr>
+            <th>Año</th>
+            <th>Periodo</th>
+            <th>Alumnos</th>
+            <th>En cobranza</th>
+            <th>Liquidados</th>
+            <th>Con adeudo</th>
+            <th>Saldo pendiente</th>
+          </tr>
+
+        </thead>
+
+        <tbody>
+
+          <% periodMetrics.forEach(p => { %>
+
+            <%
+
+            const liquidatedPct = percentage(
+              Number(p.paid),
+              Number(p.billing_students)
+            );
+
+            const pendingPct = percentage(
+              Number(p.arrears),
+              Number(p.billing_students)
+            );
+
+            %>
+
+            <tr>
+
+              <td><%= p.year_name %></td>
+
+              <td>
+                <strong><%= p.period_name %></strong>
+              </td>
+
+              <td><%= p.total_students %></td>
+
+              <td><%= p.billing_students %></td>
+
+              <td>
+
+                <strong class="text-success">
+                  <%= liquidatedPct %>%
+                </strong>
+
+                <div class="progress mt-2"
+                  style="height:8px; min-width:80px;">
+
+                  <div class="progress-bar bg-success"
+                    style="width:<%= liquidatedPct %>%;">
+
+                  </div>
+
+                </div>
+
+                <small><%= p.paid %> alumnos</small>
+
+              </td>
+
+              <td class="text-danger">
+
+                <strong><%= pendingPct %>%</strong>
+
+                <div class="small">
+                  <%= p.arrears %> alumnos
+                </div>
+
+              </td>
+
+              <td class="text-danger fw-bold">
+
+                <%= money(p.total_balance) %>
+
+              </td>
+
+            </tr>
+
+          <% }) %>
+
+          <% if (!periodMetrics.length) { %>
+
+            <tr>
+
+              <td colspan="7"
+                class="text-center text-muted">
+
+                No hay registros para comparar.
+
+              </td>
+
+            </tr>
+
+          <% } %>
+
+        </tbody>
+
+      </table>
+
+    </div>
 
   </div>
 
