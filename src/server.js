@@ -608,7 +608,62 @@ if (user.role === "ADMIN") {
     filters.campus_id || null
   ]);
 
-  financial = financialResult.rows[0];
+financial = financialResult.rows[0];
+
+}
+
+let ticketMetrics = null;
+
+if (user.role === "ADMIN") {
+
+  const ticketResult = await q(`
+
+    SELECT
+
+      COUNT(*)::int AS total,
+
+      COUNT(*) FILTER (
+        WHERE gt.status = 'AVAILABLE'
+      )::int AS available,
+
+      COUNT(*) FILTER (
+        WHERE gt.status = 'USED'
+      )::int AS used,
+
+      COUNT(*) FILTER (
+        WHERE gt.status = 'CANCELLED'
+      )::int AS cancelled,
+
+      COUNT(*) FILTER (
+        WHERE gt.ticket_type = 'INCLUDED'
+      )::int AS included,
+
+      COUNT(*) FILTER (
+        WHERE gt.ticket_type = 'EXTRA'
+      )::int AS extra,
+
+      COUNT(DISTINCT gt.student_id)::int
+        AS students_with_tickets
+
+    FROM graduation_tickets gt
+
+    JOIN students s
+      ON s.id = gt.student_id
+
+    WHERE
+      ($1::int IS NULL OR s.period_id = $1)
+      AND ($2::int IS NULL OR s.year_id = $2)
+      AND ($3::int IS NULL OR s.campus_id = $3)
+
+  `, [
+
+    filters.period_id || null,
+    filters.year_id || null,
+    filters.campus_id || null
+
+  ]);
+
+  ticketMetrics = ticketResult.rows[0];
 
 }
 
@@ -622,14 +677,15 @@ if (user.role === "ADMIN") {
 
       const body = await new Promise((resolve, reject) => {
 
- res.render("dashboard", {
+res.render("dashboard", {
 
   ...cats,
   campuses,
   filters,
   metrics,
   campusMetrics,
-  financial
+  financial,
+  ticketMetrics
 
 }, (err, html) => {
 
