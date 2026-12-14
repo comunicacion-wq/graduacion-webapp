@@ -306,13 +306,26 @@ if (filters.q) {
   }
 
 }
-  // Restrict cajero to campuses assigned
-  if (user.role === "CAJERO") {
-    const ids = user.campuses || [];
+// Restrict users to authorized campuses
+  if (user.role !== "ADMIN") {
+
+    const ids = (user.campuses || [])
+      .map(Number)
+      .filter(id =>
+        Number.isSafeInteger(id) && id > 0
+      );
+
     if (ids.length) {
+
       w.push(`s.campus_id = ANY($${i++})`);
       p.push(ids);
+
+    } else {
+
+      w.push("FALSE");
+
     }
+
   }
 
   const where = w.length ? "WHERE " + w.join(" AND ") : "";
@@ -4721,7 +4734,11 @@ app.post("/payments/:id/cancel",
 });
 
 // Arrears
-app.get("/arrears", requireAuth, async (req,res) => {
+app.get("/arrears",
+  requireAuth,
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("view_arrears"),
+  async (req,res) => {
  const filters = {
   campus_id: req.query.campus_id || "",
   shift_id: req.query.shift_id || "",
@@ -4731,7 +4748,26 @@ app.get("/arrears", requireAuth, async (req,res) => {
 };
 
 const cats = await catalogs();
-const metrics = await computeMetrics(filters, req.session.user);
+
+const user = req.session.user;
+
+if (user.role !== "ADMIN") {
+
+  const allowedCampuses =
+    (user.campuses || []).map(Number);
+
+  cats.campuses = cats.campuses.filter(
+    campus => allowedCampuses.includes(
+      Number(campus.id)
+    )
+  );
+
+}
+
+const metrics = await computeMetrics(
+  filters,
+  req.session.user
+);
 const { where, params } = studentQueryWhere(filters, req.session.user);
 
 let estadoCondition = "";
