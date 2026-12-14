@@ -1,4 +1,8 @@
-<h3>Registrar abono</h3>
+<h3>
+  <%= canCreatePayment
+    ? "Registrar abono"
+    : "Consulta de finanzas" %>
+</h3>
 
 <form class="row g-2 mb-3" method="get" action="/finance/collect">
   <div class="col-12 col-md-8">
@@ -33,7 +37,9 @@
         <div class="col-12 col-md-3"><div class="text-muted small">Paquete</div><div class="fs-6"><%= student.package_name %></div></div>
       </div>
       <hr>
-      <form method="post" action="/finance/collect">
+<% if (canCreatePayment) { %>
+
+<form method="post" action="/finance/collect">
         <input type="hidden" name="student_id" value="<%= student.id %>">
         <div class="row g-2">
           <div class="col-12 col-md-4">
@@ -57,7 +63,17 @@
           <button class="btn btn-primary">Guardar abono</button>
           <a class="btn btn-outline-secondary" href="/students/<%= student.id %>">Volver</a>
         </div>
-      </form>
+</form>
+
+<% } else { %>
+
+  <div class="alert alert-info mt-3 mb-0">
+    Tienes acceso de consulta.
+    No cuentas con autorizacion
+    para registrar pagos.
+  </div>
+
+<% } %>
     </div>
   </div>
 <% } %>
