@@ -18,7 +18,9 @@
   </a>
 
 <% } %>
-    <a class="btn btn-outline-primary" href="/students/<%= student.id %>/edit">Editar</a>
+    <% if ((user.role === "ADMIN" || user.permissions?.edit_students === true)) { %>
+<a class="btn btn-outline-primary" href="/students/<%= student.id %>/edit">Editar</a>
+<% } %>
   </div>
 </div>
 
@@ -72,7 +74,7 @@
         <% } else { %>
           <% if (p.status==='CONFIRMED') { %>
       <% if (
-  user.permissions?.create_requests === true
+  user.permissions?.create_requests === true && user.permissions?.view_requests === true
 ) { %>
 
   <a class="btn btn-sm btn-outline-warning"
@@ -101,8 +103,10 @@
         Reenviar credenciales
       </button>
     </form>
+  <% } %>
 
     <% if (
+      (user.role === "ADMIN" || user.permissions?.view_tickets === true) && (user.role === "ADMIN" || user.permissions?.send_digital_tickets === true) &&
       student.billing_active === true &&
       student.graduation_active !== false &&
       student.graduation_status !== 'REFUNDED' &&
@@ -120,10 +124,8 @@
 
     <% } %>
 
-  <% } %>
-
 </div>
-<% if (user.role === "ADMIN") { %>
+<% if ((user.role === "ADMIN" || user.permissions?.view_tickets === true)) { %>
 
 <div class="card mt-4 mb-4">
 
@@ -176,7 +178,8 @@
 
       </div>
 
-      <form method="POST"
+      <% if ((user.role === "ADMIN" || user.permissions?.print_tickets === true) && (user.role === "ADMIN" || user.permissions?.reprint_tickets === true)) { %>
+<form method="POST"
         action="/students/<%= student.id %>/print-tickets"
         target="_blank">
 
@@ -221,6 +224,7 @@
         </button>
 
       </form>
+<% } %>
 
       <div class="small text-muted mt-3">
 

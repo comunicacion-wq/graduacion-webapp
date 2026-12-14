@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { q, pool } from "./db.js";
-import { requireAuth, requireRole } from "./security.js";
+import { requireAuth, requireRole, requirePermission, hasPermission } from "./security.js";
 import { buildPhysicalTicketsBatchPDF } from "./physical_tickets.js";
 
 function validId(value) {
@@ -34,7 +34,7 @@ function readIds(value) {
   return [...new Set(ids)];
 }
 
-async function loadCandidates(db, filters, ids = null) {
+async function loadCandidates(db, filters, ids = null, allowedCampuses = null) {
 
   const result = await db.query(`
 
@@ -98,6 +98,7 @@ async function loadCandidates(db, filters, ids = null) {
       AND ($3::int IS NULL OR s.campus_id = $3)
       AND ($4::int IS NULL OR s.career_id = $4)
       AND ($5::int[] IS NULL OR s.id = ANY($5))
+      AND ($6::int[] IS NULL OR s.campus_id = ANY($6))
 
       AND s.billing_active = true
       AND s.graduation_active = true
@@ -124,8 +125,7 @@ async function loadCandidates(db, filters, ids = null) {
     filters.period,
     filters.year,
     filters.campus,
-    filters.career,
-    ids
+    filters.career, ids, allowedCampuses
   ]);
 
   if (!result.rows.length) return [];
@@ -266,7 +266,7 @@ export function registerPhysicalBatchPrint(
 
   app.get("/reports/batch-print",
     requireAuth,
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requirePermission("print_bulk_tickets"),
     async (req, res) => {
 
       try {
@@ -287,7 +287,7 @@ export function registerPhysicalBatchPrint(
           ]);
 
         const candidates = filters.period && filters.year
-          ? await loadCandidates({ query: q }, filters)
+          ? await loadCandidates({ query: q }, filters, null, req.session.user.role === "ADMIN" ? null : req.session.user.campuses || [])
           : [];
 
         const groups = [...new Set(
@@ -309,7 +309,7 @@ export function registerPhysicalBatchPrint(
           res.render("physical_batch_print", {
             students,
             filters,
-            campuses: campuses.rows,
+            campuses: campuses.rows.filter(c => req.session.user.role === "ADMIN" || (req.session.user.campuses || []).map(Number).includes(Number(c.id))),
             periods: periods.rows,
             years: years.rows,
             careers: careers.rows,
@@ -341,7 +341,7 @@ export function registerPhysicalBatchPrint(
 
   app.post("/reports/batch-print",
     requireAuth,
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requirePermission("print_bulk_tickets"),
     async (req, res) => {
 
       let client;
@@ -362,6 +362,7 @@ export function registerPhysicalBatchPrint(
         const ids = readIds(req.body.student_ids);
 
         const reprintIds = readIds(req.body.reprint_ids);
+        if (reprintIds.length && !hasPermission(req.session.user,"reprint_tickets")) return res.status(403).send("Reimpresion no autorizada");
 
         const reason = String(
           req.body.reason || ""
@@ -407,7 +408,7 @@ export function registerPhysicalBatchPrint(
         }
 
         let students = await loadCandidates(
-          client, filters, ids
+          client, filters, ids, req.session.user.role === "ADMIN" ? null : req.session.user.campuses || []
         );
 
         function validateStudents(rows) {
@@ -438,7 +439,7 @@ export function registerPhysicalBatchPrint(
         // VOLVER A CONSULTAR ANTES DE IMPRIMIR
 
         students = await loadCandidates(
-          client, filters, ids
+          client, filters, ids, req.session.user.role === "ADMIN" ? null : req.session.user.campuses || []
         );
 
         validateStudents(students);

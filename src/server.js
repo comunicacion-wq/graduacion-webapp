@@ -28,7 +28,8 @@ import {
   requireAuth,
   requireRole,
   requirePermission,
-  hasPermission
+  hasPermission,
+  requireStudentCampus
 } from "./security.js";
 
 import {
@@ -924,7 +925,7 @@ res.render("dashboard", {
 
   }
 );
-app.get("/reports/packages", requireAuth, async (req, res) => {
+app.get("/reports/packages", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_package_reports"), requirePermission("view_package_amounts"), async (req, res) => {
   try {
 
     const filters = {
@@ -940,6 +941,10 @@ const conditions = [
   `COALESCE(s.status, 'ACTIVE') = 'ACTIVE'`
 ]
 
+    if (req.session.user.role !== "ADMIN") {
+      params.push((req.session.user.campuses || []).map(Number));
+      conditions.push(`s.campus_id = ANY($${params.length}::int[])`);
+    }
     if (filters.campus_id) {
       params.push(filters.campus_id);
 
@@ -1313,7 +1318,7 @@ const conditions = [
               totals.total_students,
 
             campuses:
-              campusesResult.rows,
+              campusesResult.rows.filter(c => req.session.user.role === "ADMIN" || (req.session.user.campuses || []).map(Number).includes(Number(c.id))),
 
             periods:
               periodsResult.rows,
@@ -1362,7 +1367,7 @@ const conditions = [
   }
 });
 // Students list
-app.get("/reports/packages.xlsx", requireAuth, async (req, res) => {
+app.get("/reports/packages.xlsx", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_package_reports"), requirePermission("view_package_amounts"), requirePermission("export_package_reports"), async (req, res) => {
   try {
 
     const filters = {
@@ -1377,6 +1382,10 @@ app.get("/reports/packages.xlsx", requireAuth, async (req, res) => {
       `COALESCE(s.billing_active, false) = true`
     ];
 
+    if (req.session.user.role !== "ADMIN") {
+      params.push((req.session.user.campuses || []).map(Number));
+      conditions.push(`s.campus_id = ANY($${params.length}::int[])`);
+    }
     if (filters.campus_id) {
       params.push(filters.campus_id);
       conditions.push(
@@ -1665,7 +1674,7 @@ app.get("/reports/packages.xlsx", requireAuth, async (req, res) => {
   }
 });
 
-app.get("/students", requireAuth, async (req,res) => {
+app.get("/students", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_students"), requirePermission("view_payments"), async (req,res) => {
 
   const listUser = req.session.user;
 
@@ -1935,7 +1944,7 @@ app.get("/test-whatsapp", requireAuth, requireRole("ADMIN"), async (req, res) =>
   }
 });
 
-app.get("/students/export", requireAuth, async (req,res) => {
+app.get("/students/export", requireAuth, requireRole("ADMIN"), async (req,res) => {
  const cats = await catalogs();
   const body = `
     <div class="card">
@@ -2061,7 +2070,7 @@ ${cats.years.map(y => `<option>${y.year}</option>`).join("")}
 });
 });
 
-app.get("/students/export/download", requireAuth, async (req, res) => {
+app.get("/students/export/download", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
     const students = await q(`
   SELECT 
@@ -2129,7 +2138,7 @@ students.rows.forEach((s) => {
     return res.status(500).send("Error al generar archivo");
   }
 });
-app.get("/students/check-duplicate", requireAuth, requireRole("ADMIN","CAJERO"), async (req, res) => {
+app.get("/students/check-duplicate", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_students"), async (req, res) => {
   try {
     const fullName = (req.query.full_name || "").trim();
     const phone = (req.query.phone_e164 || "").trim();
@@ -2159,11 +2168,11 @@ app.get("/students/check-duplicate", requireAuth, requireRole("ADMIN","CAJERO"),
         `
         SELECT id, full_name, phone_e164
         FROM students
-        WHERE ${exactConditions.join(" OR ")}
+        WHERE (${exactConditions.join(" OR ")}) AND ($${exactParams.length + 1}::int[] IS NULL OR campus_id = ANY($${exactParams.length + 1}))
         ORDER BY created_at DESC
         LIMIT 5
         `,
-        exactParams
+        [...exactParams, req.session.user.role === "ADMIN" ? null : req.session.user.campuses || []]
       );
     }
 
@@ -2174,11 +2183,11 @@ app.get("/students/check-duplicate", requireAuth, requireRole("ADMIN","CAJERO"),
         `
         SELECT id, full_name, phone_e164
         FROM students
-        WHERE LOWER(full_name) LIKE LOWER($1)
+        WHERE LOWER(full_name) LIKE LOWER($1) AND ($2::int[] IS NULL OR campus_id = ANY($2))
         ORDER BY created_at DESC
         LIMIT 5
         `,
-        [`%${fullName}%`]
+        [`%${fullName}%`, req.session.user.role === "ADMIN" ? null : req.session.user.campuses || []]
       );
     }
 
@@ -2191,7 +2200,7 @@ app.get("/students/check-duplicate", requireAuth, requireRole("ADMIN","CAJERO"),
     return res.status(500).json({ exact: [], similar: [], error: "Error revisando duplicados" });
   }
 });
-app.get("/students/check-duplicate-name", requireAuth, requireRole("ADMIN","CAJERO"), async (req, res) => {
+app.get("/students/check-duplicate-name", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_students"), async (req, res) => {
   try {
     const name = (req.query.name || "").trim().toLowerCase();
 
@@ -2212,10 +2221,10 @@ app.get("/students/check-duplicate-name", requireAuth, requireRole("ADMIN","CAJE
     const result = await q(
       `SELECT id, full_name, phone_e164
        FROM students
-       WHERE LOWER(full_name) LIKE $1
+       WHERE LOWER(full_name) LIKE $1 AND ($2::int[] IS NULL OR campus_id = ANY($2))
        ORDER BY full_name ASC
        LIMIT 8`,
-      [search]
+      [search, req.session.user.role === "ADMIN" ? null : req.session.user.campuses || []]
     );
 
     return res.json({ matches: result.rows });
@@ -2226,10 +2235,10 @@ app.get("/students/check-duplicate-name", requireAuth, requireRole("ADMIN","CAJE
 });
 app.get("/students/new",
   requireAuth,
-  requireRole("ADMIN","CAJERO"),
-  requirePermission("create_students"),
+  requireRole("ADMIN","CAJERO"), requirePermission("assign_packages"), requirePermission("create_students"),
   async (req,res) => {
   const cats = await catalogs();
+  if (req.session.user.role !== "ADMIN") cats.campuses = cats.campuses.filter(c => (req.session.user.campuses || []).map(Number).includes(Number(c.id)));
   const student = {
     campus_id: cats.campuses[0]?.id,
     shift_id: cats.shifts[0]?.id,
@@ -2339,11 +2348,11 @@ app.get("/students/import", requireAuth, requireRole("ADMIN"), async (req,res) =
 });
 app.post("/students/new",
   requireAuth,
-  requireRole("ADMIN","CAJERO"),
-  requirePermission("create_students"),
+  requireRole("ADMIN","CAJERO"), requirePermission("assign_packages"), requirePermission("create_students"),
   async (req,res) => {
   const b = req.body;
   const billingActive = b.billing_active === "1";
+  if (billingActive && !hasPermission(req.session.user, "activate_billing")) return res.status(403).send("No autorizado para activar cobranza.");
 
   const duplicate = await q(
     `SELECT id, full_name
@@ -2415,7 +2424,7 @@ if (result?.whatsappLink) {
 flash(req,"success","Alumno creado correctamente.");
 return res.redirect(`/students/${studentId}`);
 });
-app.get("/students/graduation-groups/pdf", requireAuth, async (req,res) => {
+app.get("/students/graduation-groups/pdf", requireAuth, requireRole("ADMIN"), async (req,res) => {
 
   const { campus, turno, periodo, anio, carrera, grado, grupo } = req.query;
 
@@ -2584,7 +2593,7 @@ app.get(
 
   }
 );
-app.get("/students/graduation-groups", requireAuth, async (req,res) => {
+app.get("/students/graduation-groups", requireAuth, requireRole("ADMIN"), async (req,res) => {
  const cats = await catalogs();
 
 const grades = await q(`
@@ -3624,7 +3633,7 @@ app.post("/students/:id/refund", requireAuth, requireRole("ADMIN"), async (req, 
     );
   }
 });
-app.post("/students/:id/toggle-billing", requireAuth, async (req, res) => {
+app.post("/students/:id/toggle-billing", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("activate_billing"), requireStudentCampus, async (req, res) => {
   const studentId = Number(req.params.id);
 
   const student = await q(
@@ -3647,7 +3656,7 @@ app.post("/students/:id/toggle-billing", requireAuth, async (req, res) => {
 
   res.redirect("/students");
 });
-app.post("/students/activate-billing-with-payments", requireAuth, requireRole("ADMIN", "CAJERO"), async (req, res) => {
+app.post("/students/activate-billing-with-payments", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     const result = await q(`
@@ -3693,6 +3702,7 @@ app.get("/students/:id/edit",
   async (req,res) => {
   const studentId = Number(req.params.id);
   const cats = await catalogs();
+  if (req.session.user.role !== "ADMIN") cats.campuses = cats.campuses.filter(c => (req.session.user.campuses || []).map(Number).includes(Number(c.id)));
   const s = await q(`SELECT * FROM students WHERE id=$1`, [studentId]);
   const student = s.rows[0];
   if (!student) return res.status(404).send("No encontrado");
@@ -3724,6 +3734,11 @@ app.post("/students/:id/edit",
     return res.status(403).send("No autorizado");
   }
 
+  if (req.session.user.role !== "ADMIN") {
+    if (!(req.session.user.campuses || []).map(Number).includes(Number(b.campus_id))) return res.status(403).send("Campus no autorizado");
+    const old = existing.rows[0];
+    if ((Number(b.package_id) !== Number(old.package_id) || Number(b.discount_amount || 0) !== Number(old.discount_amount || 0) || String(b.discount_reason || "") !== String(old.discount_reason || "")) && !hasPermission(req.session.user,"assign_packages")) return res.status(403).send("No autorizado para modificar paquete o descuento");
+  }
   await q(
     `UPDATE students
      SET full_name=$1,
@@ -4021,7 +4036,7 @@ registerPhysicalBatchPrint(
 
 app.post("/students/:id/print-tickets",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requirePermission("print_tickets"), requirePermission("reprint_tickets"), requireStudentCampus,
   async (req, res) => {
 
     try {
@@ -4256,7 +4271,7 @@ app.post("/students/:id/print-tickets",
 // ENVIO DIGITAL DE BOLETOS
 // ==========================================
 
-app.post("/students/:id/send-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
+app.post("/students/:id/send-tickets", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requirePermission("send_digital_tickets"), requireStudentCampus, async (req, res) => {
   try {
 
     const studentId = Number(req.params.id);
@@ -4539,7 +4554,7 @@ if (qtext) {
   render(req,res,"layout", { title:"Registrar abono", active:"payments", body });
 });
 
-app.post("/finance/collect", requireAuth, async (req,res) => {
+app.post("/finance/collect", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_payments"), async (req,res) => {
   const permissions = req.session.user?.permissions || {};
 
   if (req.session.user.role !== "ADMIN" && permissions.create_payments !== true) {
@@ -4547,6 +4562,7 @@ app.post("/finance/collect", requireAuth, async (req,res) => {
   }
 
   const { student_id, amount, method, note } = req.body;
+  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) return res.status(400).send("Monto invalido");
   const studentId = Number(student_id);
 
   const info = await getStudentTotals(studentId);
@@ -4602,8 +4618,9 @@ Gracias por tu pago 🙌`;
 });
 
 // Serve generated PDFs (for mediaUrl). In production, host publicly.
-app.get("/pdf/:name", requireAuth, async (req,res) => {
+app.get("/pdf/:name", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const fileName = req.params.name;
+  if (fileName !== path.basename(fileName) || !/\.pdf$/i.test(fileName)) return res.status(400).send("Archivo invalido");
   const fp = path.join(process.cwd(), "generated_pdfs", fileName);
   return res.sendFile(fp);
 });
@@ -4902,13 +4919,13 @@ LIMIT 500
 });
 
 // Requests
-app.get("/requests", requireAuth, async (req,res) => {
+app.get("/requests", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_requests"), async (req,res) => {
   const user = req.session.user;
   let where = "";
   let params = [];
   if (user.role !== "ADMIN") {
-    where = "WHERE r.requested_by=$1";
-    params = [user.id];
+    where = "WHERE r.requested_by=$1 AND r.campus_id = ANY($2::int[])";
+    params = [user.id, user.campuses || []];
   }
   const r = await q(
     `
@@ -4935,7 +4952,7 @@ app.get("/requests", requireAuth, async (req,res) => {
 render(req,res,"layout", { title:"Solicitudes", active:"requests", body });
 });
 
-app.get("/requests/new", requireAuth, requireRole("CAJERO"), async (req,res) => {
+app.get("/requests/new", requireAuth, requireRole("CAJERO"), requirePermission("view_requests"), requirePermission("create_requests"), async (req,res) => {
   // list students in cajero campuses
   const ids = req.session.user.campuses || [];
   const s = await q(
@@ -4954,7 +4971,7 @@ app.get("/requests/new", requireAuth, requireRole("CAJERO"), async (req,res) => 
   render(req,res,"layout", { title:"Nueva solicitud", active:"requests", body });
 });
 
-app.post("/requests/new", requireAuth, requireRole("CAJERO"), async (req,res) => {
+app.post("/requests/new", requireAuth, requireRole("CAJERO"), requirePermission("view_requests"), requirePermission("create_requests"), async (req,res) => {
   const { student_id, request_type, payload, reason } = req.body;
   let payloadObj = {};
   try { payloadObj = JSON.parse(payload || "{}"); } catch { payloadObj = {}; }
@@ -4993,7 +5010,7 @@ app.post("/requests/new", requireAuth, requireRole("CAJERO"), async (req,res) =>
   res.redirect(`/requests/${requestId}`);
 });
 
-app.get("/requests/:id", requireAuth, async (req,res) => {
+app.get("/requests/:id", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_requests"), async (req,res) => {
   const id = Number(req.params.id);
   const r = await q(
     `
@@ -5013,7 +5030,7 @@ app.get("/requests/:id", requireAuth, async (req,res) => {
   const row = r.rows[0];
   if (!row) return res.status(404).send("No encontrado");
   // Authorization: admin or owner cajero
-  if (req.session.user.role !== "ADMIN" && row.requested_by !== req.session.user.id) return res.status(403).send("No autorizado");
+  if (req.session.user.role !== "ADMIN" && (Number(row.requested_by) !== Number(req.session.user.id) || !(req.session.user.campuses || []).map(Number).includes(Number(row.campus_id)))) return res.status(403).send("No autorizado");
 
   row.decided_at_fmt = row.decided_at ? dayjs(row.decided_at).format("DD/MM/YYYY HH:mm") : "";
   const body = await new Promise((resolve, reject) => {
@@ -5054,6 +5071,7 @@ async function executeApprovedRequest(req, r) {
 app.post("/requests/:id/decide", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const id = Number(req.params.id);
   const decision = req.body.decision; // APPROVE/REJECT
+  if (!["APPROVE","REJECT"].includes(decision)) return res.status(400).send("Decision invalida");
   const note = req.body.decision_note || "";
   const rr = await q(`SELECT * FROM change_requests WHERE id=$1`, [id]);
   const r = rr.rows[0];
@@ -5113,7 +5131,7 @@ app.get("/audit", requireAuth, requireRole("ADMIN"), async (req,res) => {
 });
 
 // Notifications
-app.get("/notifications", requireAuth, async (req,res) => {
+app.get("/notifications", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const pending = await q(
     `SELECT r.id, r.request_type, r.created_at,
       u.username as requested_by_username,
@@ -7237,17 +7255,20 @@ app.post("/settings/periods/new", requireAuth, requireRole("ADMIN"), async (req,
   flash(req,"success","Periodo agregado correctamente.");
   res.redirect("/settings/periods");
 });
-app.get("/settings/expense-contacts", requireAuth, requireRole("ADMIN"), async (req, res) => {
+function escapePermissionHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+app.get("/settings/expense-contacts", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_providers"), async (req, res) => {
 const contacts = await q(`SELECT * FROM expense_contacts ORDER BY id DESC`);
 
   const rows = contacts.rows.map(c => `
   <tr>
     <td>${c.id}</td>
-    <td>${c.full_name}</td>
-    <td>${c.phone || ""}</td>
-    <td>${c.notes || ""}</td>
+    <td>${escapePermissionHtml(c.full_name)}</td>
+    <td>${escapePermissionHtml(c.phone || "")}</td>
+    <td>${escapePermissionHtml(c.notes || "")}</td>
     <td>
-      <a class="btn btn-sm btn-outline-primary" href="/settings/expense-contacts/${c.id}/edit">Editar</a>
+      ${hasPermission(req.session.user,"edit_providers") ? `<a class="btn btn-sm btn-outline-primary" href="/settings/expense-contacts/${c.id}/edit">Editar</a>` : ""}
     </td>
   </tr>
 `).join("");
@@ -7255,9 +7276,7 @@ const contacts = await q(`SELECT * FROM expense_contacts ORDER BY id DESC`);
   const body = `
     <h3>Proveedores</h3>
 
-    <a class="btn btn-primary mb-3" href="/expenses/contacts/new">
-      Nuevo proveedor
-    </a>
+    ${hasPermission(req.session.user,"create_providers") ? `<a class="btn btn-primary mb-3" href="/expenses/contacts/new">Nuevo proveedor</a>` : ""}
 
     <table class="table">
       <thead>
@@ -7277,11 +7296,11 @@ const contacts = await q(`SELECT * FROM expense_contacts ORDER BY id DESC`);
 
   render(req, res, "layout", {
     title: "Proveedores",
-    active: "settings",
+    active: "expense_contacts",
     body
   });
 });
-app.get("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN"), async (req, res) => {
+app.get("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_providers"), requirePermission("edit_providers"), async (req, res) => {
   const { id } = req.params;
   
   const result = await q(
@@ -7307,12 +7326,12 @@ app.get("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN")
           <div class="row g-3">
             <div class="col-md-6">
               <label class="form-label">Nombre completo</label>
-              <input class="form-control" name="full_name" value="${c.full_name || ""}" required>
+              <input class="form-control" name="full_name" value="${escapePermissionHtml(c.full_name || "")}" required>
             </div>
 
             <div class="col-md-6">
               <label class="form-label">Teléfono</label>
-              <input class="form-control" name="phone" value="${c.phone || ""}">
+              <input class="form-control" name="phone" value="${escapePermissionHtml(c.phone || "")}">
             </div>
 
             <div class="col-md-6">
@@ -7327,7 +7346,7 @@ app.get("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN")
 
             <div class="col-12">
               <label class="form-label">Observaciones</label>
-              <textarea class="form-control" name="notes" rows="3">${c.notes || ""}</textarea>
+              <textarea class="form-control" name="notes" rows="3">${escapePermissionHtml(c.notes || "")}</textarea>
             </div>
           </div>
 
@@ -7342,12 +7361,12 @@ app.get("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN")
 
   render(req, res, "layout", {
     title: "Editar proveedor",
-    active: "settings",
+    active: "expense_contacts",
     body
   });
 });
 
-app.post("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN"), async (req, res) => {
+app.post("/settings/expense-contacts/:id/edit", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_providers"), requirePermission("edit_providers"), async (req, res) => {
   const { id } = req.params;
   const { full_name, phone, contact_type, notes } = req.body;
 
@@ -7978,7 +7997,7 @@ const permissions = parsePermissions(req.body);
   });
 
 // Reports placeholder
-app.get("/reports", requireAuth, async (req,res) => {
+app.get("/reports", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_reports"), async (req,res) => {
 
   const body = "<h3>Reportes</h3><p class='text-muted'>En este MVP, usa Dashboard/Adeudos para métricas por filtros. Próximo paso: reportes detallados + exportación.</p>";
   render(req,res,"layout", { title:"Reportes", active:"reports", body });
@@ -8031,12 +8050,12 @@ const canExportExpenses =
   <tr>
     <td>${g.id}</td>
     <td>${g.expense_date ? dayjs(g.expense_date).format("DD/MM/YYYY") : ""}</td>
-    <td><a href="/expenses/${g.id}">${g.contact_name || ""}</a></td>
-  <td><a href="/expenses/${g.id}">${g.concept || ""}</a></td>
-    <td>${g.period_name || ""}</td>
-    <td>${g.year_name || ""}</td>
+    <td><a href="/expenses/${g.id}">${escapePermissionHtml(g.contact_name || "")}</a></td>
+  <td><a href="/expenses/${g.id}">${escapePermissionHtml(g.concept || "")}</a></td>
+    <td>${escapePermissionHtml(g.period_name || "")}</td>
+    <td>${escapePermissionHtml(g.year_name || "")}</td>
     <td>$${g.amount || 0}</td>
-    <td>${g.notes || ""}</td>
+    <td>${escapePermissionHtml(g.notes || "")}</td>
    <td>
   ${
     canManageExpenses
@@ -8141,8 +8160,8 @@ const contacts = await q(`SELECT id, full_name FROM expense_contacts ORDER BY fu
   const periods = await q(`SELECT id, name FROM graduation_periods WHERE active = true ORDER BY id ASC`);
   const years = await q(`SELECT id, year FROM graduation_years WHERE active = true ORDER BY id ASC`);
 
-  const contactOptions = contacts.rows.map(c => `<option value="${c.id}">${c.full_name}</option>`).join("");
-  const periodOptions = periods.rows.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+  const contactOptions = contacts.rows.map(c => `<option value="${c.id}">${escapePermissionHtml(c.full_name)}</option>`).join("");
+  const periodOptions = periods.rows.map(p => `<option value="${p.id}">${escapePermissionHtml(p.name)}</option>`).join("");
   const yearOptions = years.rows.map(y => `<option value="${y.id}">${y.year}</option>`).join("");
 
   const body = `
@@ -8244,8 +8263,8 @@ app.get("/expenses/export",
   const periods = await q(`SELECT id, name FROM graduation_periods WHERE active = true ORDER BY id ASC`);
   const years = await q(`SELECT id, year FROM graduation_years ORDER BY id ASC`);
 
-  const contactOptions = contacts.rows.map(c => `<option value="${c.id}">${c.full_name}</option>`).join("");
-  const periodOptions = periods.rows.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+  const contactOptions = contacts.rows.map(c => `<option value="${c.id}">${escapePermissionHtml(c.full_name)}</option>`).join("");
+  const periodOptions = periods.rows.map(p => `<option value="${p.id}">${escapePermissionHtml(p.name)}</option>`).join("");
   const yearOptions = years.rows.map(y => `<option value="${y.id}">${y.year}</option>`).join("");
 
   const body = `
@@ -8383,17 +8402,17 @@ app.get("/expenses/:id",
 
           <div class="col-md-3">
             <label class="form-label fw-bold">Periodo</label>
-            <div>${g.period_name || ""}</div>
+            <div>${escapePermissionHtml(g.period_name || "")}</div>
           </div>
 
           <div class="col-md-3">
             <label class="form-label fw-bold">Año</label>
-            <div>${g.year_name || ""}</div>
+            <div>${escapePermissionHtml(g.year_name || "")}</div>
           </div>
 
           <div class="col-md-6">
             <label class="form-label fw-bold">Proveedor / Persona</label>
-            <div>${g.contact_name || ""}</div>
+            <div>${escapePermissionHtml(g.contact_name || "")}</div>
           </div>
 
           <div class="col-md-6">
@@ -8403,12 +8422,12 @@ app.get("/expenses/:id",
 
           <div class="col-12">
             <label class="form-label fw-bold">Concepto</label>
-            <div>${g.concept || ""}</div>
+            <div>${escapePermissionHtml(g.concept || "")}</div>
           </div>
 
           <div class="col-12">
             <label class="form-label fw-bold">Observaciones</label>
-            <div>${g.notes || ""}</div>
+            <div>${escapePermissionHtml(g.notes || "")}</div>
           </div>
         </div>
 
@@ -8564,7 +8583,7 @@ app.get("/expenses/export/download",
   res.setHeader("Content-Disposition", "attachment; filename=reporte_gastos.csv");
   return res.send(csv);
 });
-app.get("/setup-expenses", requireAuth, async (req, res) => {
+app.get("/setup-expenses", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
     await q(`
       CREATE TABLE IF NOT EXISTS expense_contacts (
@@ -8687,7 +8706,7 @@ app.get("/setup-refunds", requireAuth, requireRole("ADMIN"), async (req, res) =>
     );
   }
 });
-app.get("/setup-tickets", requireAuth, async (req, res) => {
+app.get("/setup-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     await q(`
@@ -8762,7 +8781,7 @@ res.send("Tablas de boletos creadas correctamente");
     res.status(500).send("Error al crear tablas de boletos");
   }
 });
-app.get("/setup-ticket-operators", requireAuth, async (req, res) => {
+app.get("/setup-ticket-operators", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     await q(`
@@ -8816,7 +8835,7 @@ await q(`
     );
   }
 });
-app.get("/admin/ticket-operators", requireAuth, async (req, res) => {
+app.get("/admin/ticket-operators", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     const operatorsResult = await q(`
@@ -8864,7 +8883,7 @@ res.render("ticket_operators_admin", {
     );
   }
 });
-app.post("/admin/ticket-operators/create", requireAuth, async (req, res) => {
+app.post("/admin/ticket-operators/create", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     const fullName = String(
@@ -8963,7 +8982,7 @@ app.post("/admin/ticket-operators/create", requireAuth, async (req, res) => {
     );
   }
 });
-app.post("/admin/ticket-operators/:id/toggle", requireAuth, async (req, res) => {
+app.post("/admin/ticket-operators/:id/toggle", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     const operatorId = Number(req.params.id);
@@ -9029,7 +9048,7 @@ app.post("/admin/ticket-operators/:id/toggle", requireAuth, async (req, res) => 
     );
   }
 });
-app.post("/admin/ticket-operators/:id/change-pin", requireAuth, async (req, res) => {
+app.post("/admin/ticket-operators/:id/change-pin", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     const operatorId = Number(req.params.id);
@@ -9127,7 +9146,7 @@ app.post("/admin/ticket-operators/:id/change-pin", requireAuth, async (req, res)
     );
   }
 });
-app.get("/setup-first-ticket-operator", requireAuth, async (req, res) => {
+app.get("/setup-first-ticket-operator", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
 
     const fullName = "Operador Acceso 1";
@@ -9450,7 +9469,7 @@ app.post("/tickets/access-login", async (req, res) => {
     );
   }
 });
-app.get("/setup-demo-tickets", requireAuth, async (req, res) => {
+app.get("/setup-demo-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
     const studentId = 766;
 
@@ -9850,11 +9869,11 @@ app.get(
     }
   }
 );
-app.get("/expenses/contacts/new", requireAuth, async (req, res) => {
+app.get("/expenses/contacts/new", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_providers"), requirePermission("create_providers"), async (req, res) => {
   const body = `
     <div class="d-flex justify-content-between align-items-center mb-3">
       <h3 class="mb-0">Nuevo proveedor</h3>
-      <a class="btn btn-outline-secondary" href="/expenses">Volver</a>
+      <a class="btn btn-outline-secondary" href="/settings/expense-contacts">Volver</a>
     </div>
 
     <div class="card">
@@ -9889,7 +9908,7 @@ app.get("/expenses/contacts/new", requireAuth, async (req, res) => {
 
           <div class="mt-3 d-flex gap-2">
             <button class="btn btn-primary" type="submit">Guardar proveedor</button>
-            <a class="btn btn-outline-secondary" href="/expenses">Cancelar</a>
+            <a class="btn btn-outline-secondary" href="/settings/expense-contacts">Cancelar</a>
           </div>
         </form>
       </div>
@@ -9903,7 +9922,7 @@ app.get("/expenses/contacts/new", requireAuth, async (req, res) => {
   });
 });
 
-app.post("/expenses/contacts/new", requireAuth, async (req, res) => {
+app.post("/expenses/contacts/new", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_providers"), requirePermission("create_providers"), async (req, res) => {
   const { full_name, phone, contact_type, notes } = req.body;
 
   await q(
@@ -9912,7 +9931,7 @@ app.post("/expenses/contacts/new", requireAuth, async (req, res) => {
     [full_name, phone || "", contact_type || "PROVEEDOR", notes || ""]
   );
 
-  res.redirect("/expenses");
+  res.redirect("/settings/expense-contacts");
 });
 // Cashbox endpoints (admin)
 app.post("/cashbox/close", requireAuth, requireRole("ADMIN"), async (req,res) => {

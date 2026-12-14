@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { q } from "./db.js";
-import { requireAuth, requireRole } from "./security.js";
+import { requireAuth, requireRole, requirePermission } from "./security.js";
 
 function formatDate(value) {
 
@@ -15,6 +15,7 @@ function formatDate(value) {
 async function getReport(req, ensureDeliveryTables) {
 
   await ensureDeliveryTables();
+  const allowedCampuses = req.session.user.role === "ADMIN" ? null : req.session.user.campuses || [];
 
   const keys = [
     "campus", "period", "year",
@@ -149,6 +150,7 @@ async function getReport(req, ensureDeliveryTables) {
     LEFT JOIN prints ON prints.student_id = s.id
 
     WHERE s.billing_active = true
+      AND ($1::int[] IS NULL OR s.campus_id = ANY($1))
 
       AND s.graduation_active = true
 
@@ -167,7 +169,7 @@ async function getReport(req, ensureDeliveryTables) {
 
     ORDER BY s.full_name
 
-  `);
+  `, [allowedCampuses]);
 
   // HISTORIAL DE ENTREGAS Y EVIDENCIAS
 
@@ -219,9 +221,10 @@ async function getReport(req, ensureDeliveryTables) {
 
     LEFT JOIN shifts sh ON sh.id = s.shift_id
 
+    WHERE ($1::int[] IS NULL OR s.campus_id = ANY($1))
     ORDER BY d.delivered_at DESC
 
-  `);
+  `, [allowedCampuses]);
 
   // HISTORIAL DE IMPRESIONES
 
@@ -275,10 +278,11 @@ async function getReport(req, ensureDeliveryTables) {
     WHERE al.action = 'GENERATE_PHYSICAL_TICKETS_PDF'
 
       AND al.entity = 'STUDENT'
+      AND ($1::int[] IS NULL OR s.campus_id = ANY($1))
 
     ORDER BY al.created_at DESC
 
-  `);
+  `, [allowedCampuses]);
 
   const students = studentsResult.rows.map(row => {
 
@@ -453,7 +457,7 @@ export function registerPhysicalDeliveryReport(
 
     requireAuth,
 
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requirePermission("view_ticket_delivery_reports"),
 
     async (req, res) => {
 
@@ -506,7 +510,7 @@ export function registerPhysicalDeliveryReport(
 
     requireAuth,
 
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requirePermission("view_ticket_delivery_reports"), requirePermission("export_ticket_delivery_reports"),
 
     async (req, res) => {
 

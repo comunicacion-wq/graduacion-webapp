@@ -77,7 +77,9 @@
 
     <h4>Registrar entrega física</h4>
 
-    <% if (!ready) { %>
+    <% if (!((user.role === "ADMIN" || user.permissions?.deliver_tickets === true))) { %>
+<div class="alert alert-info">Consulta de entregas (sin autorización para registrar).</div>
+<% } else if (!ready) { %>
 
       <div class="alert alert-warning mb-0">
 
