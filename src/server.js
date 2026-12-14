@@ -527,6 +527,91 @@ const campusMetrics = result.rows.filter(
   row => Number(row.is_total) === 0
 );
 
+let financial = null;
+
+if (user.role === "ADMIN") {
+
+  const financialResult = await q(`
+
+    WITH selected_students AS (
+
+      SELECT id
+      FROM students
+      WHERE
+        ($1::int IS NULL OR period_id = $1)
+        AND ($2::int IS NULL OR year_id = $2)
+        AND ($3::int IS NULL OR campus_id = $3)
+
+    ),
+
+    amounts AS (
+
+      SELECT
+
+        COALESCE((
+          SELECT SUM(amount)
+          FROM payments
+          WHERE status = 'CONFIRMED'
+          AND student_id IN (
+            SELECT id FROM selected_students
+          )
+        ), 0) AS package_income,
+
+        COALESCE((
+          SELECT SUM(total_amount)
+          FROM extra_ticket_sales
+          WHERE payment_status = 'PAID'
+          AND student_id IN (
+            SELECT id FROM selected_students
+          )
+        ), 0) AS extra_income,
+
+        COALESCE((
+          SELECT SUM(amount)
+          FROM graduation_refunds
+          WHERE student_id IN (
+            SELECT id FROM selected_students
+          )
+        ), 0) AS refunds,
+
+        CASE WHEN $3::int IS NULL THEN
+
+          COALESCE((
+            SELECT SUM(amount)
+            FROM expenses
+            WHERE
+              ($1::int IS NULL OR period_id = $1)
+              AND ($2::int IS NULL OR year_id = $2)
+          ), 0)
+
+        ELSE NULL END AS expenses
+
+    )
+
+    SELECT
+      *,
+      package_income + extra_income
+        AS gross_income,
+
+      package_income + extra_income - refunds
+        AS net_income,
+
+      package_income + extra_income
+        - refunds - expenses
+        AS operating_balance
+
+    FROM amounts
+
+  `, [
+    filters.period_id || null,
+    filters.year_id || null,
+    filters.campus_id || null
+  ]);
+
+  financial = financialResult.rows[0];
+
+}
+
       const campuses = user.role === "CAJERO"
         ? cats.campuses.filter(c =>
             (user.campuses || [])
@@ -537,13 +622,14 @@ const campusMetrics = result.rows.filter(
 
       const body = await new Promise((resolve, reject) => {
 
-    res.render("dashboard", {
+ res.render("dashboard", {
 
   ...cats,
   campuses,
   filters,
   metrics,
-  campusMetrics
+  campusMetrics,
+  financial
 
 }, (err, html) => {
 
