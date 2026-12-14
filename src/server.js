@@ -2699,7 +2699,13 @@ render(req,res,"layout", {
   body
 });
   });
-app.get("/students/:id", requireAuth, async (req,res) => {
+app.get("/students/:id",
+  requireAuth,
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("view_students"),
+  requirePermission("view_payments"),
+  requirePermission("view_payment_history"),
+  async (req,res) => {
   const studentId = Number(req.params.id);
   // Restrict cajero to campuses
   const info = await getStudentTotals(studentId);
@@ -4506,7 +4512,16 @@ if (qtext) {
   }
 
   const body = await new Promise((resolve, reject) => {
-    res.render("collect", { q: qtext, results, student, totals }, (err, html) => err ? reject(err) : resolve(html));
+ res.render("collect", {
+  q: qtext,
+  results,
+  student,
+  totals,
+  canCreatePayment: hasPermission(
+    req.session.user,
+    "create_payments"
+  )
+}, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Registrar abono", active:"payments", body });
 });
