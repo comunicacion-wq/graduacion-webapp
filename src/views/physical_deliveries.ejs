@@ -204,15 +204,487 @@
 
           </p>
 
-          <input type="file"
+    <div class="mb-3">
 
-            class="form-control"
+  <button type="button"
+    class="btn btn-primary mb-2"
+    id="openDeliveryCamera">
 
-            name="evidence"
+    📷 Abrir cámara
 
-            accept="image/jpeg,image/png,image/webp"
+  </button>
 
-            required>
+  <label class="form-label d-block">
+
+    O seleccionar fotografía desde un archivo
+
+  </label>
+
+  <input type="file"
+    class="form-control"
+    id="deliveryEvidence"
+    name="evidence"
+    accept="image/jpeg,image/png,image/webp"
+    required>
+
+</div>
+
+<div id="deliveryCameraPanel" hidden>
+
+  <div id="deliveryCameraOptions"
+    class="mb-3" hidden>
+
+    <label class="form-label">
+
+      Seleccionar cámara
+
+    </label>
+
+    <select id="deliveryCameraSelect"
+      class="form-select">
+    </select>
+
+  </div>
+
+  <video id="deliveryCameraVideo"
+    autoplay
+    muted
+    playsinline
+    style="
+      width:100%;
+      max-width:600px;
+      background:#211b2b;
+      border-radius:12px;
+    ">
+  </video>
+
+  <div class="d-flex flex-wrap gap-2 mt-3 mb-3">
+
+    <button type="button"
+      id="captureDeliveryPhoto"
+      class="btn btn-warning"
+      disabled>
+
+      📷 Capturar fotografía
+
+    </button>
+
+    <button type="button"
+      id="closeDeliveryCamera"
+      class="btn btn-outline-secondary">
+
+      Cerrar cámara
+
+    </button>
+
+  </div>
+
+</div>
+
+<img id="deliveryPhotoPreview"
+  alt="Vista previa de la evidencia"
+  class="img-fluid rounded border mt-3"
+  style="max-height:320px;"
+  hidden>
+
+<div id="deliveryCameraStatus"
+  class="small mt-2"
+  role="status"
+  aria-live="polite">
+</div>
+
+<script>
+
+(() => {
+
+  const input =
+    document.getElementById("deliveryEvidence");
+
+  const video =
+    document.getElementById("deliveryCameraVideo");
+
+  const panel =
+    document.getElementById("deliveryCameraPanel");
+
+  const options =
+    document.getElementById("deliveryCameraOptions");
+
+  const select =
+    document.getElementById("deliveryCameraSelect");
+
+  const preview =
+    document.getElementById("deliveryPhotoPreview");
+
+  const status =
+    document.getElementById("deliveryCameraStatus");
+
+  const capture =
+    document.getElementById("captureDeliveryPhoto");
+
+  let stream = null;
+
+  let previewUrl = null;
+
+  let cameraRequest = 0;
+
+  function stopCamera() {
+
+    cameraRequest++;
+
+    if (stream) {
+
+      stream.getTracks().forEach(track => {
+
+        track.stop();
+
+      });
+
+      stream = null;
+
+    }
+
+    video.srcObject = null;
+
+    capture.disabled = true;
+
+    panel.hidden = true;
+
+  }
+
+  function showPhoto() {
+
+    if (previewUrl) {
+
+      URL.revokeObjectURL(previewUrl);
+
+      previewUrl = null;
+
+    }
+
+    const file = input.files[0];
+
+    preview.hidden = true;
+
+    preview.removeAttribute("src");
+
+    input.setCustomValidity("");
+
+    if (!file) {
+
+      status.textContent =
+        "No hay fotografía seleccionada.";
+
+      return;
+
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+
+      input.setCustomValidity(
+        "La fotografía supera los 5 MB."
+      );
+
+      status.textContent =
+        "Selecciona una fotografía menor a 5 MB.";
+
+      return;
+
+    }
+
+    previewUrl = URL.createObjectURL(file);
+
+    preview.src = previewUrl;
+
+    preview.hidden = false;
+
+    status.textContent =
+      "Fotografía adjuntada correctamente.";
+
+  }
+
+  async function openCamera(deviceId) {
+
+    stopCamera();
+
+    const request = ++cameraRequest;
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+
+      status.textContent =
+        "La cámara no está disponible. Selecciona un archivo.";
+
+      return;
+
+    }
+
+    panel.hidden = false;
+
+    options.hidden = true;
+
+    status.textContent =
+      "Solicitando acceso a la cámara...";
+
+    try {
+
+      const newStream =
+        await navigator.mediaDevices.getUserMedia({
+
+          audio: false,
+
+          video: deviceId
+
+            ? {
+                deviceId: {
+                  exact: deviceId
+                }
+              }
+
+            : {
+                facingMode: {
+                  ideal: "environment"
+                }
+              }
+
+        });
+
+      if (request !== cameraRequest) {
+
+        newStream.getTracks().forEach(track => {
+
+          track.stop();
+
+        });
+
+        return;
+
+      }
+
+      stream = newStream;
+
+      video.srcObject = stream;
+
+      await video.play();
+
+      if (request !== cameraRequest) return;
+
+      capture.disabled = false;
+
+      status.textContent =
+        "Cámara lista para tomar la fotografía.";
+
+      try {
+
+        const devices =
+          await navigator.mediaDevices.enumerateDevices();
+
+        if (request !== cameraRequest) return;
+
+        const cameras = devices.filter(device =>
+
+          device.kind === "videoinput"
+
+        );
+
+        select.replaceChildren();
+
+        cameras.forEach((camera, index) => {
+
+          const option =
+            document.createElement("option");
+
+          option.value = camera.deviceId;
+
+          option.textContent =
+            camera.label || "Cámara " + (index + 1);
+
+          select.appendChild(option);
+
+        });
+
+        const currentDevice =
+          stream.getVideoTracks()[0]
+            .getSettings().deviceId;
+
+        if (currentDevice) {
+
+          select.value = currentDevice;
+
+        }
+
+        options.hidden = cameras.length < 2;
+
+      } catch (err) {
+
+        options.hidden = true;
+
+      }
+
+    } catch (err) {
+
+      if (request !== cameraRequest) return;
+
+      stopCamera();
+
+      status.textContent =
+        "No fue posible abrir la cámara. Revisa los permisos del navegador.";
+
+    }
+
+  }
+
+  document.getElementById("openDeliveryCamera")
+    .addEventListener("click", () => {
+
+      openCamera();
+
+    });
+
+  document.getElementById("closeDeliveryCamera")
+    .addEventListener("click", () => {
+
+      stopCamera();
+
+      status.textContent =
+        "Cámara cerrada.";
+
+    });
+
+  select.addEventListener("change", () => {
+
+    openCamera(select.value);
+
+  });
+
+  capture.addEventListener("click", async () => {
+
+    if (!video.videoWidth || !stream) {
+
+      status.textContent =
+        "La cámara todavía no está lista.";
+
+      return;
+
+    }
+
+    const request = cameraRequest;
+
+    capture.disabled = true;
+
+    try {
+
+      const canvas =
+        document.createElement("canvas");
+
+      const scale = Math.min(
+
+        1,
+
+        1600 / Math.max(
+          video.videoWidth,
+          video.videoHeight
+        )
+
+      );
+
+      canvas.width =
+        Math.round(video.videoWidth * scale);
+
+      canvas.height =
+        Math.round(video.videoHeight * scale);
+
+      const context =
+        canvas.getContext("2d");
+
+      context.drawImage(
+
+        video,
+
+        0,
+
+        0,
+
+        canvas.width,
+
+        canvas.height
+
+      );
+
+      const blob = await new Promise(resolve => {
+
+        canvas.toBlob(resolve, "image/jpeg", 0.85);
+
+      });
+
+      if (request !== cameraRequest) return;
+
+      if (!blob || blob.size > 5 * 1024 * 1024) {
+
+        throw new Error("Fotografía no válida");
+
+      }
+
+      const file = new File(
+
+        [blob],
+
+        "evidencia-" + Date.now() + ".jpg",
+
+        {
+          type: "image/jpeg"
+        }
+
+      );
+
+      const transfer = new DataTransfer();
+
+      transfer.items.add(file);
+
+      input.files = transfer.files;
+
+      if (!input.files.length) {
+
+        throw new Error("No fue posible adjuntar");
+
+      }
+
+      stopCamera();
+
+      showPhoto();
+
+    } catch (err) {
+
+      status.textContent =
+        "No fue posible adjuntar la captura. Intenta nuevamente o selecciona un archivo.";
+
+      capture.disabled = !stream;
+
+    }
+
+  });
+
+  input.addEventListener("change", () => {
+
+    stopCamera();
+
+    showPhoto();
+
+  });
+
+  window.addEventListener("pagehide", () => {
+
+    stopCamera();
+
+    if (previewUrl) {
+
+      URL.revokeObjectURL(previewUrl);
+
+    }
+
+  });
+
+})();
+
+</script>
 
           <div class="small text-muted mt-2">
 
