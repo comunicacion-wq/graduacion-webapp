@@ -14356,7 +14356,11 @@ const result = await q(
     s.id,
     s.full_name AS nombre,
     s.phone_e164 AS telefono,
-    p.cost AS total_paquete,
+  GREATEST(
+  0,
+  COALESCE(s.contracted_package_price, p.cost, 0)
+  - COALESCE(s.discount_amount, 0)
+) AS total_paquete,
     COALESCE(pay.total_paid, 0) AS abonado,
     (GREATEST(0, p.cost - COALESCE(s.discount_amount, 0)) - COALESCE(pay.total_paid, 0))::numeric AS saldo_pendiente,
     last_pay.ultimo_pago,
