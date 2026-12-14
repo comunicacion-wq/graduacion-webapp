@@ -1,0 +1,404 @@
+<div class="d-flex justify-content-between
+  align-items-center flex-wrap gap-2 mb-3">
+
+  <div>
+
+    <h3>Entrega de boletos físicos</h3>
+
+    <strong><%= student.full_name %></strong>
+
+    <div class="text-muted small">
+
+      <%= student.campus_name %> |
+      <%= student.period_name %> /
+      <%= student.grad_year %>
+
+    </div>
+
+  </div>
+
+  <a href="/students/<%= student.id %>"
+    class="btn btn-outline-primary">
+
+    Regresar al expediente
+
+  </a>
+
+</div>
+
+<div class="row g-3 mb-4">
+
+  <% [
+
+    ["Incluidos", 5],
+
+    ["Extras pagados", student.paid_extra],
+
+    ["Total de boletos", total],
+
+    ["Entregados", delivered],
+
+    ["Pendientes", pending]
+
+  ].forEach(item => { %>
+
+    <div class="col-6 col-xl">
+
+      <div class="card h-100">
+
+        <div class="card-body">
+
+          <div class="text-muted small">
+
+            <%= item[0] %>
+
+          </div>
+
+          <div class="fs-3 fw-bold"
+            style="color:#7135c4;">
+
+            <%= item[1] %>
+
+          </div>
+
+        </div>
+
+      </div>
+
+    </div>
+
+  <% }) %>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <h4>Registrar entrega física</h4>
+
+    <% if (!ready) { %>
+
+      <div class="alert alert-warning mb-0">
+
+        El alumno no cumple los requisitos
+        o aún no se han generado todos sus boletos.
+
+      </div>
+
+    <% } else if (!available.length) { %>
+
+      <div class="alert alert-info mb-0">
+
+        No hay boletos impresos disponibles
+        pendientes de entrega.
+
+      </div>
+
+    <% } else { %>
+
+      <form method="POST"
+
+        action="/students/<%= student.id %>/physical-deliveries"
+
+        enctype="multipart/form-data"
+
+        onsubmit="return confirm('¿Confirmas que los boletos seleccionados fueron entregados físicamente?');">
+
+        <input type="hidden"
+          name="csrf"
+          value="<%= csrf %>">
+
+        <div class="mb-3">
+
+          <label class="form-label">
+
+            Nombre de quien recibe
+
+          </label>
+
+          <input class="form-control"
+
+            name="recipient"
+
+            value="<%= student.full_name %>"
+
+            maxlength="160"
+
+            required>
+
+        </div>
+
+        <h5>Seleccionar boletos entregados</h5>
+
+        <div class="table-responsive mb-3">
+
+          <table class="table align-middle">
+
+            <thead>
+
+              <tr>
+
+                <th>Entregar</th>
+
+                <th>Folio</th>
+
+                <th>Tipo</th>
+
+              </tr>
+
+            </thead>
+
+            <tbody>
+
+              <% available.forEach(ticket => { %>
+
+                <tr>
+
+                  <td>
+
+                    <input type="checkbox"
+
+                      class="form-check-input"
+
+                      name="ticket_ids"
+
+                      value="<%= ticket.id %>"
+
+                      checked>
+
+                  </td>
+
+                  <td><%= ticket.folio %></td>
+
+                  <td>
+
+                    <%= ticket.ticket_type === "EXTRA"
+
+                      ? "Adicional"
+
+                      : "Incluido" %>
+
+                  </td>
+
+                </tr>
+
+              <% }) %>
+
+            </tbody>
+
+          </table>
+
+        </div>
+
+        <div class="mb-3 p-3 rounded"
+
+          style="background:#f3eefc;">
+
+          <h5>Evidencia fotográfica obligatoria</h5>
+
+          <p class="small text-muted">
+
+            Toma o selecciona una fotografía
+            de la entrega de los boletos.
+
+          </p>
+
+          <input type="file"
+
+            class="form-control"
+
+            name="evidence"
+
+            accept="image/jpeg,image/png,image/webp"
+
+            required>
+
+          <div class="small text-muted mt-2">
+
+            Formatos JPG, PNG o WebP.
+            Tamaño máximo: 5 MB.
+
+          </div>
+
+        </div>
+
+        <div class="mb-3">
+
+          <label class="form-label">
+
+            Observaciones
+
+          </label>
+
+          <textarea class="form-control"
+
+            name="notes"
+
+            maxlength="300"
+
+            rows="3"></textarea>
+
+        </div>
+
+        <div class="form-check mb-3">
+
+          <input type="checkbox"
+
+            class="form-check-input"
+
+            name="confirmed"
+
+            value="1"
+
+            id="confirmDelivery"
+
+            required>
+
+          <label class="form-check-label"
+
+            for="confirmDelivery">
+
+            Confirmo que entregué físicamente
+
+            los boletos seleccionados.
+
+          </label>
+
+        </div>
+
+        <button class="btn btn-primary"
+
+          type="submit">
+
+          Confirmar y registrar entrega
+
+        </button>
+
+      </form>
+
+    <% } %>
+
+  </div>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <h4>Historial y reporte de entregas</h4>
+
+    <% if (!history.length) { %>
+
+      <p class="text-muted mb-0">
+
+        Aún no existen entregas registradas.
+
+      </p>
+
+    <% } %>
+
+    <% history.forEach(item => { %>
+
+      <div class="border rounded p-3 mb-3">
+
+        <span class="badge bg-success mb-3">
+
+          Entrega registrada
+
+        </span>
+
+        <div class="row g-3">
+
+          <div class="col-12 col-md-8">
+
+            <p>
+
+              <strong>Fecha y hora:</strong>
+
+              <%= item.date_fmt %>
+
+            </p>
+
+            <p>
+
+              <strong>Recibió:</strong>
+
+              <%= item.recipient_name %>
+
+            </p>
+
+            <p>
+
+              <strong>Entregado por:</strong>
+
+              <%= item.delivered_by_name %>
+
+            </p>
+
+            <p>
+
+              <strong>Boletos entregados:</strong>
+
+              <%= item.quantity %>
+
+            </p>
+
+            <p>
+
+              <strong>Folios:</strong>
+
+              <%= item.folios %>
+
+            </p>
+
+            <p>
+
+              <strong>Observaciones:</strong>
+
+              <%= item.notes || "Sin observaciones" %>
+
+            </p>
+
+          </div>
+
+          <div class="col-12 col-md-4">
+
+            <a target="_blank"
+
+              rel="noopener noreferrer"
+
+              href="/students/<%= student.id %>/physical-deliveries/<%= item.id %>/photo">
+
+              <img
+
+                src="/students/<%= student.id %>/physical-deliveries/<%= item.id %>/photo"
+
+                alt="Evidencia de entrega"
+
+                class="img-fluid rounded border"
+
+                loading="lazy"
+
+                style="max-height:230px;object-fit:contain;">
+
+            </a>
+
+            <div class="small text-muted mt-2">
+
+              Evidencia fotográfica de entrega.
+
+            </div>
+
+          </div>
+
+        </div>
+
+      </div>
+
+    <% }) %>
+
+  </div>
+
+</div>
