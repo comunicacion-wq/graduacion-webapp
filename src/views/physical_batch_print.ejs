@@ -203,7 +203,7 @@
             <% students.forEach(s => {
 
               const canSelect =
-                s.ready && s.available_count > 0;
+                s.ready && s.available_count > 0 && (s.new_count > 0 || user.role === "ADMIN" || user.permissions?.reprint_tickets === true);
 
               let status = "Sin imprimir";
 
@@ -343,7 +343,7 @@
 
                     value="<%= s.id %>"
 
-                    <%= canSelect && s.previous_count > 0
+                    <%= canSelect && s.previous_count > 0 && (user.role === "ADMIN" || user.permissions?.reprint_tickets === true)
                       ? "" : "disabled" %>>
 
                 </td>
@@ -668,7 +668,7 @@
       } else if (
 
         row.fresh === 0 &&
-        row.previous > 0
+        row.previous > 0 && !row.reprint.disabled
 
       ) {
 

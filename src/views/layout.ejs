@@ -497,81 +497,19 @@ const navIcon = key =>
 // ==========================================
 
 const menu = [
-
-  ["Dashboard", "/", "dashboard",
-    "dashboard",
-    isAdmin ||
-    can("view_dashboard")],
-
-  ["Control escolar", "/students", "students",
-    "school",
-    isAdmin ||
-    can("view_students") ||
-    can("create_students")],
-
-  ["Finanzas", "/finance/collect", "payments",
-    "finance",
-    isAdmin ||
-    can("view_finances") ||
-    can("view_payments") ||
-    can("create_payments")],
-
-  ["Adeudos / Cobranza", "/arrears", "arrears",
-    "card",
-    isAdmin ||
-    can("view_arrears") ||
-    can("send_collection") ||
-    can("send_bulk_collection")],
-
-  ["Gastos", "/expenses", "expenses",
-    "chart",
-    isAdmin ||
-    can("view_expenses") ||
-    can("create_expenses")],
-
-  ["Proveedores", "/settings/expense-contacts",
-    "expense_contacts", "users",
-    isAdmin ||
-    can("view_providers")],
-
-  ["Reportes", "/reports", "reports",
-    "file",
-    isAdmin ||
-    can("view_reports") ||
-    can("view_financial_reports")],
-
-  ["Reporte de paquetes", "/reports/packages",
-    "report_packages", "box",
-    isAdmin ||
-    can("view_package_reports")],
-
-  ["Entrega de boletos", "/reports/ticket-deliveries",
-    "ticket_deliveries", "clipboard",
-    isAdmin ||
-    can("view_tickets") ||
-    can("deliver_tickets") ||
-    can("print_tickets") ||
-    can("print_bulk_tickets") ||
-    can("view_ticket_delivery_reports")],
-
-  ["Solicitudes", "/requests", "requests",
-    "clipboard",
-    isAdmin ||
-    can("view_requests") ||
-    can("create_requests") ||
-    can("approve_requests") ||
-    can("reject_requests")],
-
-  ["Auditoría", "/audit", "audit",
-    "shield",
-    isAdmin ||
-    can("view_audit")],
-
-  ["Ajustes", "/settings", "settings",
-    "settings",
-    isAdmin ||
-    can("view_settings")]
-
+  ["Dashboard","/","dashboard","dashboard",can("view_dashboard") && can("view_financial_indicators") && can("view_graduation_statistics")],
+  ["Control escolar","/students","students","school",can("view_students") && can("view_payments")],
+  ["Finanzas","/finance/collect","payments","finance",can("view_finances") || can("view_payments") || can("create_payments")],
+  ["Adeudos / Cobranza","/arrears","arrears","card",can("view_arrears")],
+  ["Gastos","/expenses","expenses","chart",can("view_expenses")],
+  ["Proveedores","/settings/expense-contacts","expense_contacts","users",can("view_providers")],
+  ["Reportes","/reports","reports","file",can("view_reports")],
+  ["Reporte de paquetes","/reports/packages","report_packages","box",can("view_package_reports") && can("view_package_amounts")],
+  ["Entrega de boletos","/reports/ticket-deliveries","ticket_deliveries","clipboard",can("view_tickets") && can("view_ticket_delivery_reports")],
+  ["Impresión masiva","/reports/batch-print","batch_print","clipboard",can("view_tickets") && can("print_bulk_tickets")],
+  ["Solicitudes","/requests","requests","clipboard",can("view_requests")],
+  ["Auditoría","/audit","audit","shield",isAdmin],
+  ["Ajustes","/settings","settings","settings",isAdmin]
 ];
 
 %>
@@ -642,7 +580,7 @@ const menu = [
 <% if (
   user &&
   (active === "dashboard" || active === "students") &&
-  (can("view_students") || can("create_students")) &&
+  (can("view_students") && can("view_payments")) &&
   (user.role !== "CAJERO" ||
     (user.campuses || []).length > 0)
 ) { %>
@@ -689,12 +627,14 @@ const menu = [
 <div class="d-flex align-items-center
         flex-wrap gap-2">
 
-        <a href="/notifications"
+        <% if (isAdmin) { %>
+<a href="/notifications"
           class="btn btn-outline-primary btn-sm">
 
           Notificaciones
 
         </a>
+<% } %>
 
         <% if (user) { %>
 

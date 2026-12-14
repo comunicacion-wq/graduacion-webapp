@@ -1,49 +1,9 @@
-<div class="d-flex justify-content-between
-  align-items-center flex-wrap gap-2 mb-3">
-
-  <div>
-
-    <h3>Reporte de entrega de boletos</h3>
-
-    <p class="text-muted mb-0">
-
-      Control de entregas físicas, evidencias
-      e historial de impresiones.
-
-    </p>
-
-  </div>
-
-  <a class="btn btn-success"
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+<div><h3>Reporte de entrega de boletos</h3><p class="text-muted mb-0">Control de entregas físicas, evidencias e historial de impresiones.</p></div>
 <div class="d-flex flex-wrap gap-2">
-
-  <a href="/reports/batch-print"
-
-    class="btn"
-
-    style="background:#ffc400;
-      color:#35106b;font-weight:700;">
-
-    Imprimir boletos de manera masiva
-
-  </a>
-
-  <a class="btn btn-success"
-
-    href="/reports/ticket-deliveries.xlsx?<%= query %>">
-
-    Exportar a Excel
-
-  </a>
-
-</div>
-
-    Exportar a Excel
-
-  </a>
-
-</div>
-
+<% if ((user.role === "ADMIN" || user.permissions?.print_bulk_tickets === true)) { %><a href="/reports/batch-print" class="btn btn-warning">Imprimir boletos de manera masiva</a><% } %>
+<% if ((user.role === "ADMIN" || user.permissions?.export_ticket_delivery_reports === true)) { %><a class="btn btn-success" href="/reports/ticket-deliveries.xlsx?<%= query %>">Exportar a Excel</a><% } %>
+</div></div>
 <div class="card mb-4">
 
   <div class="card-body">

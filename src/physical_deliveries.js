@@ -1,7 +1,7 @@
 import multer from "multer";
 import crypto from "crypto";
 import { q, pool } from "./db.js";
-import { requireAuth, requireRole } from "./security.js";
+import { requireAuth, requireRole, requirePermission, requireStudentCampus } from "./security.js";
 import { registerPhysicalDeliveryReport } from "./physical_delivery_report.js";
 
 let schemaPromise;
@@ -366,7 +366,7 @@ export function registerPhysicalDeliveries(app, render) {
 
     requireAuth,
 
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requireStudentCampus,
 
     async (req, res) => {
 
@@ -534,7 +534,7 @@ export function registerPhysicalDeliveries(app, render) {
 
     requireAuth,
 
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requireStudentCampus, requirePermission("deliver_tickets"),
 
     (req, res, next) => {
 
@@ -900,7 +900,7 @@ export function registerPhysicalDeliveries(app, render) {
 
     requireAuth,
 
-    requireRole("ADMIN"),
+    requireRole("ADMIN","CAJERO"), requirePermission("view_tickets"), requireStudentCampus,
 
     async (req, res) => {
 

@@ -132,12 +132,14 @@
 
 <div class="col-12 col-md-auto d-flex align-items-end">
 
-  <a
+  <% if ((user.role === "ADMIN" || user.permissions?.export_package_reports === true)) { %>
+<a
     href="/reports/packages.xlsx?campus_id=<%= encodeURIComponent(filters.campus_id || '') %>&period_id=<%= encodeURIComponent(filters.period_id || '') %>&year_id=<%= encodeURIComponent(filters.year_id || '') %>"
     class="btn btn-success w-100"
   >
     📊 Descargar Excel
   </a>
+<% } %>
 
 </div>
 </form>
