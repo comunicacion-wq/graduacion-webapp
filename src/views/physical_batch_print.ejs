@@ -1,0 +1,872 @@
+<div class="d-flex justify-content-between
+  align-items-center flex-wrap gap-2 mb-3">
+
+  <div>
+
+    <h3>Impresión masiva de boletos</h3>
+
+    <p class="text-muted mb-0">
+      Generación anticipada de boletos físicos de graduación.
+    </p>
+
+  </div>
+
+  <a href="/reports/ticket-deliveries"
+    class="btn btn-outline-primary">
+
+    Regresar a entrega de boletos
+
+  </a>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <form method="GET"
+      action="/reports/batch-print"
+      class="row g-3">
+
+      <% [
+
+        ["year", "Año", years, "year"],
+        ["period", "Periodo", periods, "name"],
+        ["campus", "Campus", campuses, "name"],
+        ["career", "Carrera", careers, "name"]
+
+      ].forEach(item => { %>
+
+        <div class="col-12 col-md-3">
+
+          <label class="form-label">
+            <%= item[1] %>
+          </label>
+
+          <select name="<%= item[0] %>"
+            class="form-select"
+            <%= ["year", "period"].includes(item[0])
+              ? "required" : "" %>>
+
+            <option value="">
+              <%= ["year", "period"].includes(item[0])
+                ? "Seleccionar" : "Todos" %>
+            </option>
+
+            <% item[2].forEach(option => { %>
+
+              <option value="<%= option.id %>"
+                <%= Number(filters[item[0]]) === Number(option.id)
+                  ? "selected" : "" %>>
+
+                <%= option[item[3]] %>
+
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+      <% }) %>
+
+      <div class="col-md-4">
+
+        <label class="form-label">Grupo</label>
+
+        <select name="group" class="form-select">
+
+          <option value="">Todos los grupos</option>
+
+          <% groups.forEach(group => { %>
+
+            <option value="<%= group %>"
+              <%= filters.group === group
+                ? "selected" : "" %>>
+
+              <%= group %>
+
+            </option>
+
+          <% }) %>
+
+        </select>
+
+      </div>
+
+      <div class="col-md-8 d-flex
+        align-items-end gap-2">
+
+        <button class="btn btn-primary">
+
+          Consultar alumnos
+
+        </button>
+
+        <a href="/reports/batch-print"
+          class="btn btn-outline-secondary">
+
+          Limpiar filtros
+
+        </a>
+
+      </div>
+
+    </form>
+
+  </div>
+
+</div>
+
+<% if (!filters.year || !filters.period) { %>
+
+  <div class="alert alert-info">
+
+    Selecciona el año y periodo para consultar
+    los alumnos autorizados.
+
+  </div>
+
+<% } else { %>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <h5>Alumnos con paquete liquidado</h5>
+
+    <p class="text-muted small">
+
+      Los boletos previamente generados no se
+      seleccionan automáticamente.
+
+    </p>
+
+    <div class="d-flex flex-wrap gap-2 mb-3">
+
+      <button type="button"
+        id="selectNewTickets"
+        class="btn btn-outline-primary btn-sm">
+
+        Seleccionar boletos nuevos
+
+      </button>
+
+      <button type="button"
+        id="clearBatchSelection"
+        class="btn btn-outline-secondary btn-sm">
+
+        Desmarcar todos
+
+      </button>
+
+    </div>
+
+    <form method="POST"
+      action="/reports/batch-print"
+      id="batchPrintForm">
+
+      <input type="hidden"
+        name="csrf"
+        value="<%= csrf %>">
+
+      <% Object.entries(filters).forEach(([key, value]) => { %>
+
+        <input type="hidden"
+          name="<%= key %>"
+          value="<%= value || '' %>">
+
+      <% }) %>
+
+      <div class="table-responsive">
+
+        <table class="table table-hover align-middle">
+
+          <thead>
+
+            <tr>
+              <th>Seleccionar</th>
+              <th>Alumno</th>
+              <th>Total</th>
+              <th>Impresos</th>
+              <th>Entregados</th>
+              <th>Nuevos</th>
+              <th>Estado</th>
+              <th>Reimprimir</th>
+            </tr>
+
+          </thead>
+
+          <tbody>
+
+            <% students.forEach(s => {
+
+              const canSelect =
+                s.ready && s.available_count > 0;
+
+              let status = "Sin imprimir";
+
+              let color = "secondary";
+
+              if (!s.ready) {
+
+                status = "Revisar expediente";
+                color = "danger";
+
+              } else if (!s.available_count) {
+
+                status = "Sin folios disponibles";
+                color = "secondary";
+
+              } else if (s.new_count === 0) {
+
+                status = "Ya impreso";
+                color = "success";
+
+              } else if (s.printed > 0) {
+
+                status = "Impresión parcial";
+                color = "warning";
+
+              }
+
+            %>
+
+              <tr class="batch-student"
+
+                data-new="<%= s.new_count %>"
+
+                data-available="<%= s.available_count %>"
+
+                data-previous="<%= s.previous_count %>">
+
+                <td>
+
+                  <input type="checkbox"
+
+                    class="form-check-input batch-select"
+
+                    name="student_ids"
+
+                    value="<%= s.id %>"
+
+                    <%= canSelect ? "" : "disabled" %>>
+
+                </td>
+
+                <td>
+
+                  <strong><%= s.full_name %></strong>
+
+                  <div class="small text-muted">
+
+                    ID: <%= s.id %> |
+                    <%= s.campus_name || "" %>
+
+                  </div>
+
+                  <div class="small text-muted">
+
+                    <%= s.career_name || "" %> |
+                    <%= s.group_name || "" %>
+
+                  </div>
+
+                </td>
+
+                <td><%= s.total %></td>
+
+                <td><%= s.printed %></td>
+
+                <td>
+
+                  <%= s.delivered %>
+
+                  <% if (s.delivered >= s.total) { %>
+
+                    <div class="small text-success">
+
+                      Entrega completa
+
+                    </div>
+
+                  <% } else if (s.delivered > 0) { %>
+
+                    <div class="small text-warning">
+
+                      Entrega parcial
+
+                    </div>
+
+                  <% } else if (s.printed > 0) { %>
+
+                    <div class="small text-muted">
+
+                      Pendiente de recoger
+
+                    </div>
+
+                  <% } %>
+
+                </td>
+
+                <td>
+
+                  <strong style="color:#7135c4;">
+
+                    <%= s.new_count %>
+
+                  </strong>
+
+                </td>
+
+                <td>
+
+                  <span class="badge bg-<%= color %>
+                    <%= color === 'warning'
+                      ? 'text-dark' : '' %>">
+
+                    <%= status %>
+
+                  </span>
+
+                </td>
+
+                <td>
+
+                  <input type="checkbox"
+
+                    class="form-check-input batch-reprint"
+
+                    name="reprint_ids"
+
+                    value="<%= s.id %>"
+
+                    <%= canSelect && s.previous_count > 0
+                      ? "" : "disabled" %>>
+
+                </td>
+
+              </tr>
+
+            <% }) %>
+
+            <% if (!students.length) { %>
+
+              <tr>
+
+                <td colspan="8"
+                  class="text-center text-muted">
+
+                  No hay alumnos autorizados
+                  con los filtros seleccionados.
+
+                </td>
+
+              </tr>
+
+            <% } %>
+
+          </tbody>
+
+        </table>
+
+      </div>
+
+      <div class="row g-3 my-3">
+
+        <% [
+
+          ["Alumnos seleccionados", "batchStudentCount"],
+
+          ["Boletos por imprimir", "batchTicketCount"],
+
+          ["Hojas tamaño carta", "batchPageCount"]
+
+        ].forEach(item => { %>
+
+          <div class="col-12 col-md-4">
+
+            <div class="card h-100"
+              style="background:#f3eefc;">
+
+              <div class="card-body">
+
+                <div class="small text-muted">
+
+                  <%= item[0] %>
+
+                </div>
+
+                <div class="fs-2 fw-bold"
+                  style="color:#7135c4;"
+                  id="<%= item[1] %>">
+
+                  0
+
+                </div>
+
+              </div>
+
+            </div>
+
+          </div>
+
+        <% }) %>
+
+      </div>
+
+      <div class="mb-3"
+        id="batchReasonBox" hidden>
+
+        <label class="form-label">
+
+          Motivo de reimpresión
+
+        </label>
+
+        <input type="text"
+
+          name="reason"
+
+          id="batchReason"
+
+          class="form-control"
+
+          maxlength="200"
+
+          placeholder="Ej. Error de impresión">
+
+      </div>
+
+      <div id="batchWarning"
+        class="alert alert-warning"
+        hidden>
+
+        Máximo 100 alumnos y 600 boletos por PDF.
+        Reduce la selección.
+
+      </div>
+
+      <button type="submit"
+
+        id="generateBatchPDF"
+
+        class="btn"
+
+        style="background:#ffc400;
+          color:#35106b;font-weight:700;"
+
+        disabled>
+
+        Generar PDF de impresión masiva
+
+      </button>
+
+      <div class="small text-muted mt-3">
+
+        Cada alumno tendrá sus propias hojas.
+        Máximo cinco boletos por hoja.
+        Se conservan los folios y códigos QR originales.
+
+      </div>
+
+    </form>
+
+    <div id="batchMessage"
+      class="alert mt-3"
+      role="status"
+      hidden>
+    </div>
+
+    <div id="batchResult" hidden>
+
+      <a id="batchDownload"
+        class="btn btn-success mt-2">
+
+        Descargar PDF nuevamente
+
+      </a>
+
+      <button type="button"
+        class="btn btn-outline-primary mt-2"
+        onclick="window.location.reload()">
+
+        Actualizar listado de impresión
+
+      </button>
+
+    </div>
+
+  </div>
+
+</div>
+
+<script>
+
+(() => {
+
+  const form =
+    document.getElementById("batchPrintForm");
+
+  const generate =
+    document.getElementById("generateBatchPDF");
+
+  const reason =
+    document.getElementById("batchReason");
+
+  const reasonBox =
+    document.getElementById("batchReasonBox");
+
+  const warning =
+    document.getElementById("batchWarning");
+
+  const message =
+    document.getElementById("batchMessage");
+
+  const selectNew =
+    document.getElementById("selectNewTickets");
+
+  const clear =
+    document.getElementById("clearBatchSelection");
+
+  const rows = Array.from(
+
+    document.querySelectorAll(".batch-student")
+
+  ).map(row => ({
+
+    pick: row.querySelector(".batch-select"),
+
+    reprint: row.querySelector(".batch-reprint"),
+
+    fresh: Number(row.dataset.new),
+
+    available: Number(row.dataset.available),
+
+    previous: Number(row.dataset.previous)
+
+  }));
+
+  let busy = false;
+
+  let finished = false;
+
+  function calculate() {
+
+    let students = 0;
+
+    let tickets = 0;
+
+    let pages = 0;
+
+    let hasReprint = false;
+
+    rows.forEach(row => {
+
+      if (!row.pick.checked) return;
+
+      const quantity = row.reprint.checked
+        ? row.available
+        : row.fresh;
+
+      if (quantity <= 0) return;
+
+      students++;
+
+      tickets += quantity;
+
+      pages += Math.ceil(quantity / 5);
+
+      if (row.reprint.checked) {
+
+        hasReprint = true;
+
+      }
+
+    });
+
+    document.getElementById(
+      "batchStudentCount"
+    ).textContent = students;
+
+    document.getElementById(
+      "batchTicketCount"
+    ).textContent = tickets;
+
+    document.getElementById(
+      "batchPageCount"
+    ).textContent = pages;
+
+    reasonBox.hidden = !hasReprint;
+
+    reason.required = hasReprint;
+
+    const overLimit =
+      students > 100 || tickets > 600;
+
+    warning.hidden = !overLimit;
+
+    generate.disabled =
+
+      busy || finished ||
+      !students || overLimit;
+
+    return { students, tickets, pages, hasReprint };
+
+  }
+
+  function selectFresh() {
+
+    if (busy || finished) return;
+
+    let count = 0;
+
+    let total = 0;
+
+    rows.forEach(row => {
+
+      row.pick.checked = false;
+
+      row.reprint.checked = false;
+
+      if (
+
+        !row.pick.disabled &&
+
+        row.fresh > 0 &&
+
+        count < 100 &&
+
+        total + row.fresh <= 600
+
+      ) {
+
+        row.pick.checked = true;
+
+        count++;
+
+        total += row.fresh;
+
+      }
+
+    });
+
+    calculate();
+
+  }
+
+  rows.forEach(row => {
+
+    row.pick.addEventListener("change", () => {
+
+      if (!row.pick.checked) {
+
+        row.reprint.checked = false;
+
+      } else if (
+
+        row.fresh === 0 &&
+        row.previous > 0
+
+      ) {
+
+        row.reprint.checked = true;
+
+      }
+
+      calculate();
+
+    });
+
+    row.reprint.addEventListener("change", () => {
+
+      if (row.reprint.checked) {
+
+        row.pick.checked = true;
+
+      } else if (row.fresh === 0) {
+
+        row.pick.checked = false;
+
+      }
+
+      calculate();
+
+    });
+
+  });
+
+  selectNew.addEventListener("click", selectFresh);
+
+  clear.addEventListener("click", () => {
+
+    if (busy || finished) return;
+
+    rows.forEach(row => {
+
+      row.pick.checked = false;
+
+      row.reprint.checked = false;
+
+    });
+
+    calculate();
+
+  });
+
+  function notify(text, color) {
+
+    message.className = "alert alert-" + color + " mt-3";
+
+    message.textContent = text;
+
+    message.hidden = false;
+
+  }
+
+  form.addEventListener("submit", async event => {
+
+    event.preventDefault();
+
+    if (busy || finished) return;
+
+    const counts = calculate();
+
+    if (generate.disabled) return;
+
+    if (counts.hasReprint && !reason.value.trim()) {
+
+      reason.focus();
+
+      return;
+
+    }
+
+    if (!confirm(
+
+      "¿Generar " + counts.tickets +
+      " boletos de " + counts.students +
+      " alumnos en " + counts.pages +
+      " hojas?"
+
+    )) return;
+
+    const payload = new URLSearchParams(
+      new FormData(form)
+    );
+
+    const controls = Array.from(
+      form.querySelectorAll("input, button")
+    );
+
+    const originalStates =
+      controls.map(control => control.disabled);
+
+    busy = true;
+
+    controls.forEach(control => {
+      control.disabled = true;
+    });
+
+    selectNew.disabled = true;
+
+    clear.disabled = true;
+
+    generate.textContent = "Generando PDF...";
+
+    notify("Preparando los boletos seleccionados.", "info");
+
+    try {
+
+      const response = await fetch(
+        "/reports/batch-print",
+        {
+          method: "POST",
+          body: payload
+        }
+      );
+
+      if (!response.ok) {
+
+        throw new Error(
+          (await response.text()).slice(0, 500)
+        );
+
+      }
+
+      if (!(response.headers.get("content-type") || "")
+        .includes("application/pdf")) {
+
+        throw new Error(
+          "No se recibió un PDF válido."
+        );
+
+      }
+
+      const blob = await response.blob();
+
+      const url = URL.createObjectURL(blob);
+
+      const link =
+        document.getElementById("batchDownload");
+
+      link.href = url;
+
+      link.download = "boletos-impresion-masiva.pdf";
+
+      document.getElementById(
+        "batchResult"
+      ).hidden = false;
+
+      finished = true;
+
+      link.click();
+
+      notify(
+
+        "PDF generado correctamente. Actualiza el listado para consultar los nuevos estados de impresión.",
+
+        "success"
+
+      );
+
+    } catch (err) {
+
+      notify(err.message, "danger");
+
+    } finally {
+
+      busy = false;
+
+      generate.textContent =
+        "Generar PDF de impresión masiva";
+
+      if (!finished) {
+
+        controls.forEach((control, index) => {
+
+          control.disabled = originalStates[index];
+
+        });
+
+        selectNew.disabled = false;
+
+        clear.disabled = false;
+
+      }
+
+      calculate();
+
+    }
+
+  });
+
+  selectFresh();
+
+})();
+
+</script>
+
+<% } %>
