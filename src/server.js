@@ -4999,13 +4999,57 @@ async function getTicketPublicationSettings() {
   return result.rows[0];
 
 }
-// Settings (MVP home; detailed CRUD screens can be added next)
-app.get("/settings", requireAuth, requireRole("ADMIN"), async (req,res) => {
+// ==========================================
+// AJUSTES GENERALES DEL SISTEMA
+// ==========================================
+
+app.get("/settings", requireAuth, requireRole("ADMIN"), async (req, res) => {
+
+  const ticketPublication =
+    await getTicketPublicationSettings();
+
   const body = await new Promise((resolve, reject) => {
-    res.render("settings", {}, (err, html) => err ? reject(err) : resolve(html));
+
+    res.render("settings", {
+      ticketPublication
+    }, (err, html) => err ? reject(err) : resolve(html));
+
   });
-  render(req,res,"layout", { title:"Ajustes", active:"settings", body });
+
+  render(req, res, "layout", {
+    title: "Ajustes",
+    active: "settings",
+    body
+  });
+
 });
+
+// ==========================================
+// ACTIVAR O DESACTIVAR BOLETOS DIGITALES
+// ==========================================
+
+app.post(
+  "/settings/ticket-publication",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    await ensureTicketPublicationSettings();
+
+    const enabled =
+      req.body.portal_enabled === "true";
+
+    await q(`
+      UPDATE ticket_publication_settings
+      SET portal_enabled = $1,
+          updated_at = NOW()
+      WHERE id = 1
+    `, [enabled]);
+
+    return res.redirect("/settings");
+
+  }
+);
 // ==========================================
 // AJUSTES - PAQUETES DE GRADUACION
 // ==========================================
