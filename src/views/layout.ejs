@@ -598,6 +598,7 @@ const menu = [
 
 <% if (
   user &&
+  (active === "dashboard" || active === "students") &&
   (can("view_students") || can("create_students")) &&
   (user.role !== "CAJERO" ||
     (user.campuses || []).length > 0)
