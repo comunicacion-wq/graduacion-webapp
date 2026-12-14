@@ -7985,7 +7985,7 @@ app.get("/reports", requireAuth, async (req,res) => {
 });
 app.get("/expenses",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
   requirePermission("view_expenses"),
   async (req, res) => {
 
@@ -8001,8 +8001,14 @@ app.get("/expenses",
       .send("No tienes permiso para consultar gastos.");
   }
 
-  const canManageExpenses =
-    user?.role === "ADMIN";
+const canManageExpenses =
+  user?.role === "ADMIN";
+
+const canCreateExpenses =
+  hasPermission(user, "create_expenses");
+
+const canExportExpenses =
+  hasPermission(user, "export_expenses");
 
   const expenses = await q(`
     SELECT
@@ -8064,15 +8070,21 @@ app.get("/expenses",
       <h3 class="mb-0">Gastos</h3>
      <div class="d-flex gap-2">
 
-  <a
-    class="btn btn-outline-secondary"
-    href="/expenses/export"
-  >
-    Extraer reporte
-  </a>
+   ${
+    canExportExpenses
+      ? `
+        <a
+          class="btn btn-outline-secondary"
+          href="/expenses/export"
+        >
+          Extraer reporte
+        </a>
+      `
+      : ""
+  }
 
   ${
-    canManageExpenses
+    canCreateExpenses
       ? `
         <a
           class="btn btn-primary"
@@ -8121,7 +8133,8 @@ app.get("/expenses",
 
 app.get("/expenses/new",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("view_expenses"),
   requirePermission("create_expenses"),
   async (req, res) => {
 const contacts = await q(`SELECT id, full_name FROM expense_contacts ORDER BY full_name ASC`);
@@ -8210,7 +8223,7 @@ const contacts = await q(`SELECT id, full_name FROM expense_contacts ORDER BY fu
 
 app.get("/expenses/export",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
   requirePermission("view_expenses"),
   requirePermission("export_expenses"),
   async (req, res) => {
@@ -8298,7 +8311,7 @@ app.get("/expenses/export",
 
 app.get("/expenses/:id",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
   requirePermission("view_expenses"),
   async (req, res) => {
   const id = Number(req.params.id);
@@ -8412,7 +8425,8 @@ app.get("/expenses/:id",
 });
 app.post("/expenses/new",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("view_expenses"),
   requirePermission("create_expenses"),
   upload.single("comprobante"),
   async (req, res) => {
@@ -8462,7 +8476,7 @@ FROM expenses WHERE id = $1`, [id]);
 
 app.get("/expenses/export/download",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
   requirePermission("view_expenses"),
   requirePermission("export_expenses"),
   async (req, res) => {
