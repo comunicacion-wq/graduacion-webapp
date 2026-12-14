@@ -3940,6 +3940,246 @@ app.post("/students/:id/resend-credentials", requireAuth, requireRole("ADMIN"), 
 // ==========================================
 // ENVIAR BOLETOS DE GRADUACION
 // ==========================================
+// ==========================================
+// IMPRESION DE BOLETOS FISICOS
+// ==========================================
+
+app.post("/students/:id/print-tickets",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+
+    try {
+
+      res.setHeader("Cache-Control", "no-store");
+
+      const studentId = Number(req.params.id);
+
+      if (
+        !Number.isInteger(studentId) ||
+        studentId <= 0 ||
+        studentId > 2147483647
+      ) {
+
+        return res.status(400).send(
+          "Alumno no valido."
+        );
+
+      }
+
+      const info = await getStudentTotals(studentId);
+
+      if (!info) {
+
+        return res.status(404).send(
+          "Alumno no encontrado."
+        );
+
+      }
+
+      const { student, totals } = info;
+
+      if (
+        !student.package_id ||
+        student.package_cost == null ||
+        student.billing_active !== true ||
+        student.graduation_active !== true ||
+        student.graduation_status === "REFUNDED" ||
+        totals.balance == null ||
+        !Number.isFinite(Number(totals.balance)) ||
+        Number(totals.balance) > 0
+      ) {
+
+        return res.status(403).send(
+          "El alumno no cumple los requisitos para imprimir sus boletos."
+        );
+
+      }
+
+      const ceremony = await getGraduationSettings(
+
+        student.campus_id,
+        student.period_id,
+        student.year_id
+
+      );
+
+      if (!ceremony) {
+
+        return res.status(409).send(
+          "Primero configura la ceremonia de graduacion desde Ajustes."
+        );
+
+      }
+
+      // Reutilizar los cinco boletos incluidos
+
+      await ensureIncludedGraduationTickets(studentId);
+
+      // Consultar boletos reales y ventas pagadas
+
+      const result = await q(`
+
+        SELECT
+
+          gt.id,
+          gt.folio,
+          gt.secure_token,
+          gt.ticket_type,
+          gt.status,
+
+          (
+            SELECT COALESCE(SUM(quantity), 0)
+
+            FROM extra_ticket_sales
+
+            WHERE student_id = $1
+              AND payment_status = 'PAID'
+
+          ) AS paid_extra_qty
+
+        FROM graduation_tickets gt
+
+        WHERE gt.student_id = $1
+
+        ORDER BY
+
+          CASE WHEN gt.ticket_type = 'INCLUDED'
+            THEN 0 ELSE 1 END,
+
+          gt.id
+
+      `, [studentId]);
+
+      const validTickets = result.rows.filter(
+
+        ticket => ["AVAILABLE", "USED"]
+          .includes(ticket.status)
+
+      );
+
+      const included = validTickets.filter(
+
+        ticket => ticket.ticket_type === "INCLUDED"
+
+      ).length;
+
+      const extra = validTickets.filter(
+
+        ticket => ticket.ticket_type === "EXTRA"
+
+      ).length;
+
+      const paidExtra = Number(
+        result.rows[0]?.paid_extra_qty || 0
+      );
+
+      // Validar cantidades antes de imprimir
+
+      if (included !== 5 || extra !== paidExtra) {
+
+        return res.status(409).send(
+          "Los boletos registrados no coinciden con las cantidades autorizadas. Revisa el expediente antes de imprimir."
+        );
+
+      }
+
+      const tickets = validTickets.filter(
+
+        ticket => ticket.status === "AVAILABLE"
+
+      );
+
+      if (!tickets.length) {
+
+        return res.status(409).send(
+          "No hay boletos disponibles para imprimir."
+        );
+
+      }
+
+      const verifyBase =
+        `${req.protocol}://${req.get("host")}/tickets/verify/`;
+
+      const { buildPhysicalTicketsPDF } =
+        await import("./physical_tickets.js");
+
+      const pdf = await buildPhysicalTicketsPDF({
+
+        student,
+        ceremony,
+        tickets,
+        verifyBase
+
+      });
+
+      const reason = String(
+        req.body.reason || "Impresion solicitada"
+      ).trim().slice(0, 200);
+
+      // Registrar la generacion del PDF
+
+      await audit(
+
+        req,
+        "GENERATE_PHYSICAL_TICKETS_PDF",
+        "STUDENT",
+        studentId,
+
+        {
+          reason,
+          quantity: tickets.length,
+
+          ticket_ids: tickets.map(t => t.id),
+
+          folios: tickets.map(t => t.folio),
+
+          included: tickets.filter(
+            t => t.ticket_type === "INCLUDED"
+          ).length,
+
+          extra: tickets.filter(
+            t => t.ticket_type === "EXTRA"
+          ).length
+
+        }
+
+      );
+
+      res.attachment(
+        `boletos-fisicos-alumno-${studentId}.pdf`
+      );
+
+      return res.type("application/pdf").send(pdf);
+
+    } catch (err) {
+
+      console.error(
+        "Error imprimiendo boletos fisicos:", err
+      );
+
+      if (
+        err.message === "PHYSICAL_TICKET_TEXT_TOO_LONG"
+      ) {
+
+        return res.status(409).send(
+          "La informacion de la ceremonia es demasiado extensa para cinco boletos por hoja. Revisa la direccion o las indicaciones en Ajustes."
+        );
+
+      }
+
+      return res.status(500).send(
+        "No fue posible generar los boletos fisicos."
+      );
+
+    }
+
+  }
+);
+
+// ==========================================
+// ENVIO DIGITAL DE BOLETOS
+// ==========================================
 
 app.post("/students/:id/send-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
