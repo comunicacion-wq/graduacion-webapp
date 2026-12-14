@@ -460,7 +460,11 @@ app.get("/logout", requireAuth, async (req,res) => {
 // DASHBOARD GENERAL DE GRADUACIONES
 // ==========================================
 
-app.get("/", requireAuth, requireRole("ADMIN", "CAJERO"),
+app.get("/", requireAuth,
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("view_dashboard"),
+  requirePermission("view_financial_indicators"),
+  requirePermission("view_graduation_statistics"),
   async (req, res) => {
 
     try {
@@ -2207,7 +2211,11 @@ app.get("/students/check-duplicate-name", requireAuth, requireRole("ADMIN","CAJE
     return res.json({ matches: [] });
   }
 });
-app.get("/students/new", requireAuth, requireRole("ADMIN","CAJERO"), async (req,res) => {
+app.get("/students/new",
+  requireAuth,
+  requireRole("ADMIN","CAJERO"),
+  requirePermission("create_students"),
+  async (req,res) => {
   const cats = await catalogs();
   const student = {
     campus_id: cats.campuses[0]?.id,
@@ -2316,7 +2324,11 @@ app.get("/students/import", requireAuth, requireRole("ADMIN"), async (req,res) =
     body
   });
 });
-app.post("/students/new", requireAuth, requireRole("ADMIN","CAJERO"), async (req,res) => {
+app.post("/students/new",
+  requireAuth,
+  requireRole("ADMIN","CAJERO"),
+  requirePermission("create_students"),
+  async (req,res) => {
   const b = req.body;
   const billingActive = b.billing_active === "1";
 
@@ -3655,7 +3667,11 @@ app.post("/students/activate-billing-with-payments", requireAuth, requireRole("A
     );
   }
 });
-app.get("/students/:id/edit", requireAuth, requireRole("ADMIN","CAJERO"), async (req,res) => {
+app.get("/students/:id/edit",
+  requireAuth,
+  requireRole("ADMIN","CAJERO"),
+  requirePermission("edit_students"),
+  async (req,res) => {
   const studentId = Number(req.params.id);
   const cats = await catalogs();
   const s = await q(`SELECT * FROM students WHERE id=$1`, [studentId]);
@@ -3670,7 +3686,11 @@ app.get("/students/:id/edit", requireAuth, requireRole("ADMIN","CAJERO"), async 
   render(req,res,"layout", { title:"Editar alumno", active:"students", body });
 });
 
-app.post("/students/:id/edit", requireAuth, requireRole("ADMIN","CAJERO"), async (req,res) => {
+app.post("/students/:id/edit",
+  requireAuth,
+  requireRole("ADMIN","CAJERO"),
+  requirePermission("edit_students"),
+  async (req,res) => {
   const studentId = Number(req.params.id);
   const b = req.body;
   const resend = req.body.resend_credentials;
