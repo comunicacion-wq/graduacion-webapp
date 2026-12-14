@@ -1,128 +1,392 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
-  <h3>Editar usuario</h3>
-  <a href="/settings/users" class="btn btn-secondary btn-sm">Volver</a>
+
+  <div>
+    <h3>Editar usuario</h3>
+    <p class="text-muted mb-0">
+      Configuracion de accesos y autorizaciones.
+    </p>
+  </div>
+
+  <a href="/settings/users"
+    class="btn btn-secondary btn-sm">
+    Volver
+  </a>
+
 </div>
 
-<div class="card">
-  <div class="card-body">
-    <form method="POST" action="/settings/users/<%= userEdit.id %>/edit">
-      <div class="mb-3">
-        <label class="form-label">Usuario</label>
-        <input type="text" name="username" class="form-control" value="<%= userEdit.username %>" required>
+<form method="POST"
+  action="/settings/users/<%= userEdit.id %>/edit">
+
+  <!-- INFORMACION GENERAL -->
+
+  <div class="card mb-3">
+    <div class="card-body">
+
+      <h5 class="mb-3">
+        Informacion general
+      </h5>
+
+      <div class="row g-3">
+
+        <div class="col-md-6">
+          <label class="form-label">Usuario</label>
+
+          <input type="text"
+            name="username"
+            class="form-control"
+            value="<%= userEdit.username %>"
+            required>
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">
+            Nueva contraseña
+          </label>
+
+          <input type="password"
+            name="password"
+            class="form-control"
+            autocomplete="new-password"
+            placeholder="Dejar vacio para conservarla">
+
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">Rol</label>
+
+          <select name="role"
+            class="form-select" required>
+
+            <% ["ADMIN", "CAJERO", "STUDENT", "PROVEEDOR"].forEach(role => { %>
+
+              <option value="<%= role %>"
+                <%= userEdit.role === role ? "selected" : "" %>>
+                <%= role %>
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">Estatus</label>
+
+          <select name="active"
+            class="form-select" required>
+
+            <option value="true"
+              <%= userEdit.active ? "selected" : "" %>>
+              Activo
+            </option>
+
+            <option value="false"
+              <%= !userEdit.active ? "selected" : "" %>>
+              Inactivo
+            </option>
+
+          </select>
+
+        </div>
+
+      </div>
+
+    </div>
+  </div>
+
+  <!-- CAMPUS AUTORIZADOS -->
+
+  <div class="card mb-3">
+
+    <div class="card-body">
+
+      <h5>Campus autorizados</h5>
+
+      <p class="text-muted small">
+        Selecciona los campus que el usuario
+        puede consultar y operar.
+      </p>
+
+      <div class="row g-2">
+
+        <% campuses.forEach(campus => { %>
+
+          <div class="col-md-6 col-lg-4">
+
+            <div class="form-check border rounded p-3 ps-5">
+
+              <input
+                class="form-check-input"
+                type="checkbox"
+                name="campus_ids"
+                value="<%= campus.id %>"
+                id="campus_<%= campus.id %>"
+                <%= assignedCampusIds.includes(campus.id) ? "checked" : "" %>>
+
+              <label class="form-check-label"
+                for="campus_<%= campus.id %>">
+
+                <%= campus.name %>
+
+              </label>
+
+            </div>
+
+          </div>
+
+        <% }) %>
+
+      </div>
+
+    </div>
+
+  </div>
+
+  <!-- PERMISOS Y AUTORIZACIONES -->
+
+  <div class="card mb-3">
+
+    <div class="card-body">
+
+      <h5>Permisos y autorizaciones</h5>
+
+      <p class="text-muted small">
+        Selecciona las acciones que este usuario
+        tiene autorizadas.
+      </p>
+
+      <div class="alert alert-warning small">
+
+        Las cuentas con rol ADMIN tienen acceso
+        completo al sistema.
+
+        Los nuevos permisos se aplicaran
+        conforme se habiliten las validaciones
+        de cada modulo.
+
+      </div>
+
+      <div class="d-flex flex-wrap gap-2 mb-3">
+
+        <button type="button"
+          class="btn btn-outline-primary btn-sm"
+          onclick="selectAllPermissions(true)">
+          Seleccionar todos
+        </button>
+
+        <button type="button"
+          class="btn btn-outline-secondary btn-sm"
+          onclick="selectAllPermissions(false)">
+          Desmarcar todos
+        </button>
+
       </div>
 
       <div class="mb-3">
-        <label class="form-label">Nueva contraseña</label>
-        <input type="text" name="password" class="form-control" placeholder="Déjalo vacío si no cambiarás contraseña">
+
+        <strong id="permissionCounter">
+          0 permisos seleccionados
+        </strong>
+
       </div>
 
-      <div class="mb-3">
-        <label class="form-label">Rol</label>
-        <select name="role" class="form-control" required>
-          <option value="ADMIN" <%= userEdit.role === "ADMIN" ? "selected" : "" %>>ADMIN</option>
-          <option value="CAJERO" <%= userEdit.role === "CAJERO" ? "selected" : "" %>>CAJERO</option>
-          <option value="STUDENT" <%= userEdit.role === "STUDENT" ? "selected" : "" %>>STUDENT</option>
-        </select>
-      </div>
+      <% permissionGroups.forEach((group, index) => { %>
 
-      <div class="mb-3">
-        <label class="form-label">Estatus</label>
-        <select name="active" class="form-control" required>
-          <option value="true" <%= userEdit.active ? "selected" : "" %>>Activo</option>
-          <option value="false" <%= !userEdit.active ? "selected" : "" %>>Inactivo</option>
-        </select>
-      </div>
-<div class="mb-3">
-  <label class="form-label">Campus autorizados</label>
+        <details class="border rounded mb-3"
+          style="overflow:hidden;">
 
-  <div class="border rounded p-3">
-    <% campuses.forEach(campus => { %>
-      <div class="form-check">
-        <input
-          class="form-check-input"
-          type="checkbox"
-          name="campus_ids"
-          value="<%= campus.id %>"
-          id="campus_<%= campus.id %>"
-          <%= assignedCampusIds.includes(campus.id) ? "checked" : "" %>
-        >
-        <label class="form-check-label" for="campus_<%= campus.id %>">
-          <%= campus.name %>
-        </label>
-      </div>
-    <% }) %>
+          <summary class="p-3 fw-bold"
+            style="background:#F4F0FA; cursor:pointer;">
+
+            <%= group.title %>
+
+            <span class="badge bg-secondary ms-2"
+              id="group_count_<%= index %>">
+              0
+            </span>
+
+          </summary>
+
+          <div class="p-3">
+
+            <div class="form-check mb-3">
+
+              <input
+                type="checkbox"
+                class="form-check-input"
+                id="select_group_<%= index %>"
+                onchange="selectGroup(<%= index %>, this.checked)">
+
+              <label class="form-check-label fw-bold"
+                for="select_group_<%= index %>">
+
+                Autorizar todo el modulo
+
+              </label>
+
+            </div>
+
+            <hr>
+
+            <div class="row g-3">
+
+              <% Object.entries(group.permissions).forEach(([key, label]) => { %>
+
+                <div class="col-md-6">
+
+                  <div class="form-check">
+
+                    <input
+                      class="form-check-input permission-checkbox"
+                      type="checkbox"
+                      name="<%= key %>"
+                      id="permission_<%= key %>"
+                      value="true"
+                      data-group="<%= index %>"
+                      onchange="updatePermissionCounter()"
+                      <%= userEdit.permissions?.[key] === true ? "checked" : "" %>>
+
+                    <label class="form-check-label"
+                      for="permission_<%= key %>">
+
+                      <%= label %>
+
+                    </label>
+
+                  </div>
+
+                </div>
+
+              <% }) %>
+
+            </div>
+
+          </div>
+
+        </details>
+
+      <% }) %>
+
+    </div>
+
   </div>
 
-  <div class="form-text">
-    Selecciona los campus que este usuario puede consultar y operar.
-<div class="form-check">
-      <input class="form-check-input" type="checkbox" name="create_students" id="create_students"
-        <%= userEdit.permissions?.create_students ? "checked" : "" %>>
-      <label class="form-check-label" for="create_students">Registrar alumnos</label>
-    </div>
+  <div class="d-flex gap-2 mb-4">
 
-    <div class="form-check">
-      <input class="form-check-input" type="checkbox" name="view_arrears" id="view_arrears"
-        <%= userEdit.permissions?.view_arrears ? "checked" : "" %>>
-      <label class="form-check-label" for="view_arrears">Ver adeudos</label>
-    </div>
+    <button type="submit"
+      class="btn btn-primary px-4">
 
-    <div class="form-check">
-      <input class="form-check-input" type="checkbox" name="create_payments" id="create_payments"
-        <%= userEdit.permissions?.create_payments ? "checked" : "" %>>
-      <label class="form-check-label" for="create_payments">Registrar pagos</label>
-    </div>
+      Guardar cambios
 
-    <div class="form-check">
-      <input class="form-check-input" type="checkbox" name="send_collection" id="send_collection"
-        <%= userEdit.permissions?.send_collection ? "checked" : "" %>>
-      <label class="form-check-label" for="send_collection">Enviar cobranza</label>
-    </div>
+    </button>
 
-    <div class="form-check">
-      <input class="form-check-input" type="checkbox" name="cancel_payments" id="cancel_payments"
-        <%= userEdit.permissions?.cancel_payments ? "checked" : "" %>>
-      <label class="form-check-label" for="cancel_payments">Cancelar pagos</label>
-    </div>
+    <a href="/settings/users"
+      class="btn btn-outline-secondary">
 
-   <div class="form-check">
-  <input class="form-check-input" type="checkbox" name="view_reports" id="view_reports"
-    <%= userEdit.permissions?.view_reports ? "checked" : "" %>>
-  <label class="form-check-label" for="view_reports">Ver reportes</label>
-</div>
+      Cancelar
 
-<div class="form-check">
-  <input class="form-check-input" type="checkbox" name="view_expenses" id="view_expenses"
-    <%= userEdit.permissions?.view_expenses ? "checked" : "" %>>
-  <label class="form-check-label" for="view_expenses">Ver gastos</label>
-</div>
+    </a>
 
-<div class="form-check">
-  <input class="form-check-input" type="checkbox" name="manage_users" id="manage_users"
-    <%= userEdit.permissions?.manage_users ? "checked" : "" %>>
-  <label class="form-check-label" for="manage_users">Administrar usuarios</label>
-</div>
-
-    <div class="form-check">
-      <input class="form-check-input" type="checkbox" name="view_settings" id="view_settings"
-        <%= userEdit.permissions?.view_settings ? "checked" : "" %>>
-      <label class="form-check-label" for="view_settings">Ver ajustes</label>
-    </div>
-
-    <div class="form-check">
-      <input class="form-check-input" type="checkbox" name="view_audit" id="view_audit"
-        <%= userEdit.permissions?.view_audit ? "checked" : "" %>>
-      <label class="form-check-label" for="view_audit">Ver auditoría</label>
-    </div>
   </div>
 
-  <div class="form-text">
-    Marca únicamente las acciones que este usuario tiene autorizadas.
-  </div>
-</div>
-  </div>
-</div>
-      <button type="submit" class="btn btn-primary">Guardar cambios</button>
-    </form>
-  </div>
-</div>
+</form>
+
+<script>
+
+function selectAllPermissions(checked) {
+
+  document.querySelectorAll(
+    ".permission-checkbox"
+  ).forEach(input => {
+
+    input.checked = checked;
+
+  });
+
+  updatePermissionCounter();
+
+}
+
+function selectGroup(group, checked) {
+
+  document.querySelectorAll(
+    '.permission-checkbox[data-group="' + group + '"]'
+  ).forEach(input => {
+
+    input.checked = checked;
+
+  });
+
+  updatePermissionCounter();
+
+}
+
+function updatePermissionCounter() {
+
+  const inputs = document.querySelectorAll(
+    ".permission-checkbox"
+  );
+
+  const selected = document.querySelectorAll(
+    ".permission-checkbox:checked"
+  );
+
+  document.getElementById(
+    "permissionCounter"
+  ).textContent =
+    selected.length + " de " +
+    inputs.length + " permisos seleccionados";
+
+  const groups = new Set(
+    Array.from(inputs).map(
+      input => input.dataset.group
+    )
+  );
+
+  groups.forEach(group => {
+
+    const groupInputs = document.querySelectorAll(
+      '.permission-checkbox[data-group="' + group + '"]'
+    );
+
+    const groupSelected = Array.from(
+      groupInputs
+    ).filter(input => input.checked).length;
+
+    const counter = document.getElementById(
+      "group_count_" + group
+    );
+
+    if (counter) {
+
+      counter.textContent =
+        groupSelected + "/" + groupInputs.length;
+
+    }
+
+    const master = document.getElementById(
+      "select_group_" + group
+    );
+
+    if (master) {
+
+      master.checked =
+        groupSelected === groupInputs.length;
+
+      master.indeterminate =
+        groupSelected > 0 &&
+        groupSelected < groupInputs.length;
+
+    }
+
+  });
+
+}
+
+updatePermissionCounter();
+
+</script>
