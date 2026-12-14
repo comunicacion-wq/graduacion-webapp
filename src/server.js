@@ -16,7 +16,14 @@ import { fileURLToPath } from "url";
 import { v2 as cloudinary } from "cloudinary";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
 import { q } from "./db.js";
-import { registerPhysicalDeliveries } from "./physical_deliveries.js";
+import {
+  registerPhysicalDeliveries,
+  ensureDeliveryTables
+} from "./physical_deliveries.js";
+
+import {
+  registerPhysicalBatchPrint
+} from "./physical_batch_print.js";
 import { requireAuth, requireRole } from "./security.js";
 import { sendWhatsApp } from "./whatsapp.js";
 import { getStudentTotals } from "./totals.js";
@@ -3944,6 +3951,24 @@ app.post("/students/:id/resend-credentials", requireAuth, requireRole("ADMIN"), 
 // IMPRESION DE BOLETOS FISICOS
 // ==========================================
 registerPhysicalDeliveries(app, render);
+
+registerPhysicalBatchPrint(
+
+  app,
+
+  render,
+
+  {
+
+    ensureDeliveryTables,
+
+    ensureGraduationSettingsTable,
+
+    ensureIncludedGraduationTickets
+
+  }
+
+);
 
 app.post("/students/:id/print-tickets",
   requireAuth,
