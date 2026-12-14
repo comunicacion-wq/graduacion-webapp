@@ -24,7 +24,17 @@ import {
 import {
   registerPhysicalBatchPrint
 } from "./physical_batch_print.js";
-import { requireAuth, requireRole } from "./security.js";
+import {
+  requireAuth,
+  requireRole,
+  requirePermission,
+  hasPermission
+} from "./security.js";
+
+import {
+  PERMISSION_GROUPS,
+  parsePermissions
+} from "./permissions.js";
 import { sendWhatsApp } from "./whatsapp.js";
 import { getStudentTotals } from "./totals.js";
 import { generateLiquidationPDF } from "./pdf.js";
@@ -7691,10 +7701,11 @@ const assignedCampusIds = assignedCampusResult.rows.map(x => x.campus_id);
   }
 
   const body = await new Promise((resolve, reject) => {
-    res.render("settings_users_edit", {
+res.render("settings_users_edit", {
   userEdit,
   campuses: campusResult.rows,
-  assignedCampusIds
+  assignedCampusIds,
+  permissionGroups: PERMISSION_GROUPS
 }, (err, html) => err ? reject(err) : resolve(html));
   });
 
@@ -7728,19 +7739,7 @@ app.post("/settings/users/:id/edit", requireAuth, requireRole("ADMIN"), async (r
     return res.redirect(`/settings/users/${id}/edit`);
   }
 
-const permissions = {
-  view_students: !!view_students,
-  create_students: !!create_students,
-  view_arrears: !!view_arrears,
-  create_payments: !!create_payments,
-  send_collection: !!send_collection,
-  cancel_payments: !!cancel_payments,
-  view_reports: !!view_reports,
-  view_expenses: !!view_expenses,
-  manage_users: !!manage_users,
-  view_settings: !!view_settings,
-  view_audit: !!view_audit
-};
+const permissions = parsePermissions(req.body);
 
   const selectedCampusIds = Array.isArray(campus_ids)
     ? campus_ids.map(x => Number(x))
