@@ -103,8 +103,56 @@ body{font-family:Arial,Helvetica,sans-serif;color:var(--white);background:linear
 </section>
 
 <section class="ticket-status-card">
-<div class="ticket-status-top"><h2>Estado de los boletos</h2><span class="status-pill">En preparación</span></div>
-<p>Los boletos aparecerán automáticamente cuando el paquete esté liquidado y se alcance la fecha de liberación establecida.</p>
+<div class="ticket-status-top">
+
+  <h2>Estado de los boletos</h2>
+
+  <% if (
+    Number(totals.balance || 0) <= 0 &&
+    Array.isArray(tickets) &&
+    tickets.length > 0
+  ) { %>
+
+    <span class="status-pill"
+      style="color:#4ADE80;">
+      Disponibles
+    </span>
+
+  <% } else { %>
+
+    <span class="status-pill">
+      En preparación
+    </span>
+
+  <% } %>
+
+</div>
+<% if (Number(totals.balance || 0) > 0) { %>
+
+  <p>
+    Es necesario liquidar tu paquete de graduación
+    para obtener tus boletos.
+  </p>
+
+<% } else if (
+  Array.isArray(tickets) &&
+  tickets.length > 0
+) { %>
+
+  <p>
+    Tu paquete se encuentra liquidado.
+    Ya puedes descargar tus boletos de graduación.
+  </p>
+
+<% } else { %>
+
+  <p>
+    Tu paquete se encuentra liquidado.
+    Estamos preparando tus boletos de graduación.
+    Próximamente estarán disponibles.
+  </p>
+
+<% } %>
 <div class="ticket-condition"><div class="ticket-condition-icon">💳</div><div><strong>Condición de pago</strong><span>El saldo del paquete debe ser de $0.00 para liberar los boletos.</span></div></div>
 <div class="ticket-condition"><div class="ticket-condition-icon">📅</div><div><strong>Fecha de liberación</strong><span>Los accesos se mostrarán durante los días previos definidos para la ceremonia.</span></div></div>
 <% if (Number(totals.balance || 0) > 0) { %>
