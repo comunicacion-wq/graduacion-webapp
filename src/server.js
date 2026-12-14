@@ -4454,10 +4454,18 @@ async function cashboxIsOpen() {
   return !!r.rows[0]?.is_open;
 }
 
-app.get("/finance/collect", requireAuth, async (req,res) => {
-  const permissions = req.session.user?.permissions || {};
+app.get("/finance/collect",
+  requireAuth,
+  requireRole("ADMIN", "CAJERO"),
+  async (req,res) => {
 
-  if (req.session.user.role !== "ADMIN" && permissions.create_payments !== true) {
+  const user = req.session.user;
+
+  if (
+    !hasPermission(user, "view_finances") &&
+    !hasPermission(user, "view_payments") &&
+    !hasPermission(user, "create_payments")
+  ) {
     return res.status(403).send("No autorizado");
   }
 let results = [];
@@ -4596,18 +4604,105 @@ app.get("/audit", requireAuth, requireRole("ADMIN"), async (req,res) => {
   render(req,res,"layout", { title:"Auditoría", active:"audit", body });
 });
 // Cancel payment (ADMIN direct; cajeros use requests)
-app.post("/payments/:id/cancel", requireAuth, requireRole("ADMIN"), async (req,res) => {
+app.post("/payments/:id/cancel",
+  requireAuth,
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("cancel_payments"),
+  async (req,res) => {
+
+  const user = req.session.user;
   const paymentId = Number(req.params.id);
-  const studentId = Number(req.body.student_id);
-  const p = await q(`SELECT * FROM payments WHERE id=$1`, [paymentId]);
-  if (!p.rows[0]) return res.status(404).send("Pago no encontrado");
-  await q(
-    `UPDATE payments SET status='CANCELED', canceled_by=$1, canceled_at=NOW(), cancel_reason=$2 WHERE id=$3`,
-    [req.session.user.id, "Cancelado por admin", paymentId]
+
+  if (!Number.isSafeInteger(paymentId) || paymentId <= 0) {
+    return res.status(400).send("Pago invalido");
+  }
+
+  const p = await q(`
+    SELECT
+      p.*,
+      s.campus_id
+    FROM payments p
+    INNER JOIN students s
+      ON s.id = p.student_id
+    WHERE p.id = $1
+  `, [paymentId]);
+
+  const payment = p.rows[0];
+
+  if (!payment) {
+    return res.status(404).send(
+      "Pago no encontrado"
+    );
+  }
+
+  if (
+    user.role !== "ADMIN" &&
+    !(user.campuses || [])
+      .map(Number)
+      .includes(Number(payment.campus_id))
+  ) {
+    return res.status(403).send(
+      "Campus no autorizado"
+    );
+  }
+
+  if (payment.status !== "CONFIRMED") {
+    return res.status(409).send(
+      "Este pago no se encuentra confirmado"
+    );
+  }
+
+  const studentId = payment.student_id;
+
+  const reason =
+    String(req.body.reason || "").trim() ||
+    "Cancelado por usuario autorizado";
+
+  const updated = await q(`
+    UPDATE payments
+    SET
+      status = 'CANCELED',
+      canceled_by = $1,
+      canceled_at = NOW(),
+      cancel_reason = $2
+    WHERE id = $3
+      AND status = 'CONFIRMED'
+    RETURNING id
+  `, [
+    user.id,
+    reason,
+    paymentId
+  ]);
+
+  if (!updated.rows.length) {
+    return res.status(409).send(
+      "El pago ya fue modificado"
+    );
+  }
+
+  await audit(
+    req,
+    "CANCEL_PAYMENT",
+    "PAYMENT",
+    paymentId,
+    {
+      student_id: studentId,
+      campus_id: payment.campus_id,
+      amount: payment.amount,
+      reason: reason
+    }
   );
-  await audit(req, "CANCEL_PAYMENT", "PAYMENT", paymentId, { student_id: studentId, amount: p.rows[0].amount });
-  flash(req,"success","Pago cancelado.");
-  res.redirect(`/students/${studentId}`);
+
+  flash(
+    req,
+    "success",
+    "Pago cancelado correctamente."
+  );
+
+  return res.redirect(
+    `/students/${studentId}`
+  );
+
 });
 
 // Arrears
