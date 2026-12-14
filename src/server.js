@@ -4961,7 +4961,44 @@ app.get("/notifications", requireAuth, async (req,res) => {
   });
   render(req,res,"layout", { title:"Notificaciones", active:"dashboard", body });
 });
+// ==========================================
+// CONFIGURACION DE PUBLICACION DE BOLETOS
+// ==========================================
 
+async function ensureTicketPublicationSettings() {
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS ticket_publication_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      portal_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  await q(`
+    INSERT INTO ticket_publication_settings (
+      id,
+      portal_enabled
+    )
+    VALUES (1, FALSE)
+    ON CONFLICT (id) DO NOTHING
+  `);
+
+}
+
+async function getTicketPublicationSettings() {
+
+  await ensureTicketPublicationSettings();
+
+  const result = await q(`
+    SELECT portal_enabled, updated_at
+    FROM ticket_publication_settings
+    WHERE id = 1
+  `);
+
+  return result.rows[0];
+
+}
 // Settings (MVP home; detailed CRUD screens can be added next)
 app.get("/settings", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const body = await new Promise((resolve, reject) => {
