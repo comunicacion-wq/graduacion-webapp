@@ -1,0 +1,560 @@
+<div class="d-flex justify-content-between
+  align-items-center flex-wrap gap-2 mb-3">
+
+  <div>
+
+    <h3>Reporte de entrega de boletos</h3>
+
+    <p class="text-muted mb-0">
+
+      Control de entregas físicas, evidencias
+      e historial de impresiones.
+
+    </p>
+
+  </div>
+
+  <a class="btn btn-success"
+    href="/reports/ticket-deliveries.xlsx?<%= query %>">
+
+    Exportar a Excel
+
+  </a>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <form method="GET"
+      action="/reports/ticket-deliveries"
+      class="row g-3">
+
+      <% [
+
+        ["campus", "Campus"],
+
+        ["period", "Periodo"],
+
+        ["year", "Año"],
+
+        ["career", "Carrera"],
+
+        ["group", "Grupo"]
+
+      ].forEach(item => { %>
+
+        <div class="col-12 col-md-4">
+
+          <label class="form-label">
+            <%= item[1] %>
+          </label>
+
+          <select name="<%= item[0] %>"
+            class="form-select">
+
+            <option value="">Todos</option>
+
+            <% options[item[0]].forEach(value => { %>
+
+              <option value="<%= value %>"
+                <%= filters[item[0]] === value
+                  ? "selected" : "" %>>
+
+                <%= value %>
+
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+      <% }) %>
+
+      <div class="col-12 col-md-4">
+
+        <label class="form-label">
+
+          Estado de entrega física
+
+        </label>
+
+        <select name="status" class="form-select">
+
+          <option value="">Todos</option>
+
+          <% [
+
+            ["COMPLETA", "Entrega completa"],
+
+            ["PARCIAL", "Entrega parcial"],
+
+            ["PENDIENTE", "Sin entrega"]
+
+          ].forEach(item => { %>
+
+            <option value="<%= item[0] %>"
+              <%= filters.status === item[0]
+                ? "selected" : "" %>>
+
+              <%= item[1] %>
+
+            </option>
+
+          <% }) %>
+
+        </select>
+
+      </div>
+
+      <div class="col-12 col-md-6">
+
+        <input class="form-control"
+          name="q"
+          value="<%= filters.q %>"
+          placeholder="Buscar alumno por nombre o ID">
+
+      </div>
+
+      <div class="col-12 col-md-6 d-flex gap-2">
+
+        <button class="btn btn-primary">
+
+          Aplicar filtros
+
+        </button>
+
+        <a class="btn btn-outline-secondary"
+          href="/reports/ticket-deliveries">
+
+          Limpiar filtros
+
+        </a>
+
+      </div>
+
+    </form>
+
+    <small class="text-muted d-block mt-3">
+
+      El filtro de estado se aplica al listado
+      de alumnos autorizados. Los historiales
+      conservan todas las operaciones correspondientes
+      a los demás filtros.
+
+    </small>
+
+  </div>
+
+</div>
+
+<div class="row g-3 mb-4">
+
+  <% [
+
+    ["Alumnos autorizados", summary.authorized, "#7135c4"],
+
+    ["Entregas completas", summary.complete, "#198754"],
+
+    ["Entregas parciales", summary.partial, "#b58100"],
+
+    ["Sin entrega", summary.pending, "#7135c4"],
+
+    ["Boletos entregados", summary.delivered, "#35106b"]
+
+  ].forEach(item => { %>
+
+    <div class="col-6 col-xl">
+
+      <div class="card h-100">
+
+        <div class="card-body">
+
+          <div class="small text-muted">
+            <%= item[0] %>
+          </div>
+
+          <div class="fs-3 fw-bold"
+            style="color:<%= item[2] %>;">
+
+            <%= item[1] %>
+
+          </div>
+
+        </div>
+
+      </div>
+
+    </div>
+
+  <% }) %>
+
+</div>
+
+<% const progress = summary.tickets
+
+  ? Math.min(100, Math.round(
+    summary.delivered / summary.tickets * 100
+  ))
+
+  : 0; %>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <div class="d-flex justify-content-between">
+
+      <h5>Avance de entrega física</h5>
+
+      <strong><%= progress %>%</strong>
+
+    </div>
+
+    <div class="progress" style="height:12px;">
+
+      <div class="progress-bar"
+        style="background:#7135c4;width:<%= progress %>%;">
+      </div>
+
+    </div>
+
+    <div class="small text-muted mt-2">
+
+      <%= summary.delivered %> de
+
+      <%= summary.tickets %> boletos autorizados.
+
+    </div>
+
+  </div>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <h5>Alumnos autorizados</h5>
+
+    <div class="table-responsive">
+
+      <table class="table table-hover align-middle">
+
+        <thead>
+
+          <tr>
+
+            <th>Alumno</th>
+            <th>Campus / Grupo</th>
+            <th>Incluidos</th>
+            <th>Extras</th>
+            <th>Total</th>
+            <th>Entregados</th>
+            <th>Pendientes</th>
+            <th>Estado</th>
+            <th></th>
+
+          </tr>
+
+        </thead>
+
+        <tbody>
+
+          <% students.forEach(r => { %>
+
+            <tr>
+
+              <td>
+
+                <strong><%= r.student_name %></strong>
+
+                <div class="small text-muted">
+                  <%= r.career_name || "" %>
+                </div>
+
+              </td>
+
+              <td>
+
+                <%= r.campus_name || "" %>
+
+                <div class="small text-muted">
+                  <%= r.group_name || "" %>
+                </div>
+
+              </td>
+
+              <td>5</td>
+
+              <td><%= r.extra_qty %></td>
+
+              <td><%= r.total %></td>
+
+              <td><%= r.delivered %></td>
+
+              <td><%= r.pending %></td>
+
+              <td>
+
+                <span class="badge
+
+                  <%= r.status === "COMPLETA"
+
+                    ? "bg-success"
+
+                    : r.status === "PARCIAL"
+
+                      ? "bg-warning text-dark"
+
+                      : "bg-secondary" %>">
+
+                  <%= r.status %>
+
+                </span>
+
+              </td>
+
+              <td>
+
+                <a class="btn btn-sm btn-outline-primary"
+
+                  href="/students/<%= r.student_id %>/physical-deliveries">
+
+                  Consultar
+
+                </a>
+
+              </td>
+
+            </tr>
+
+          <% }) %>
+
+          <% if (!students.length) { %>
+
+            <tr>
+
+              <td colspan="9"
+                class="text-center text-muted">
+
+                No hay alumnos autorizados
+                para los filtros seleccionados.
+
+              </td>
+
+            </tr>
+
+          <% } %>
+
+        </tbody>
+
+      </table>
+
+    </div>
+
+  </div>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <h5>Historial de entregas y evidencias</h5>
+
+    <div class="table-responsive">
+
+      <table class="table align-middle">
+
+        <thead>
+
+          <tr>
+
+            <th>Alumno</th>
+            <th>Campus</th>
+            <th>Fecha y hora</th>
+            <th>Recibió</th>
+            <th>Responsable</th>
+            <th>Boletos</th>
+            <th>Evidencia</th>
+
+          </tr>
+
+        </thead>
+
+        <tbody>
+
+          <% deliveries.forEach(r => { %>
+
+            <tr>
+
+              <td>
+
+                <strong><%= r.student_name %></strong>
+
+                <div class="small text-muted">
+
+                  <%= r.group_name || "" %>
+
+                </div>
+
+              </td>
+
+              <td><%= r.campus_name %></td>
+
+              <td><%= r.date_fmt %></td>
+
+              <td><%= r.recipient_name %></td>
+
+              <td><%= r.delivered_by_name %></td>
+
+              <td><%= r.quantity %></td>
+
+              <td>
+
+                <details>
+
+                  <summary style="cursor:pointer;
+                    color:#7135c4;">
+
+                    Ver fotografía
+
+                  </summary>
+
+                  <a target="_blank"
+                    rel="noopener noreferrer"
+
+                    href="/students/<%= r.student_id %>/physical-deliveries/<%= r.id %>/photo">
+
+                    <img
+
+                      src="/students/<%= r.student_id %>/physical-deliveries/<%= r.id %>/photo"
+
+                      alt="Evidencia de entrega"
+
+                      loading="lazy"
+
+                      class="img-fluid rounded border mt-2"
+
+                      style="max-width:180px;">
+
+                  </a>
+
+                  <p class="small mt-2">
+
+                    <strong>Folios:</strong>
+
+                    <%= r.folios %>
+
+                  </p>
+
+                  <p class="small">
+
+                    <%= r.notes || "Sin observaciones" %>
+
+                  </p>
+
+                </details>
+
+              </td>
+
+            </tr>
+
+          <% }) %>
+
+          <% if (!deliveries.length) { %>
+
+            <tr>
+
+              <td colspan="7"
+                class="text-center text-muted">
+
+                No existen entregas registradas.
+
+              </td>
+
+            </tr>
+
+          <% } %>
+
+        </tbody>
+
+      </table>
+
+    </div>
+
+  </div>
+
+</div>
+
+<div class="card mb-4">
+
+  <div class="card-body">
+
+    <details>
+
+      <summary class="fw-bold"
+        style="cursor:pointer;color:#35106b;">
+
+        Historial de impresiones y reimpresiones
+
+        (<%= prints.length %>)
+
+      </summary>
+
+      <div class="table-responsive mt-3">
+
+        <table class="table align-middle">
+
+          <thead>
+
+            <tr>
+
+              <th>Alumno</th>
+              <th>Fecha y hora</th>
+              <th>Responsable</th>
+              <th>Motivo</th>
+              <th>Cantidad</th>
+              <th>Folios</th>
+
+            </tr>
+
+          </thead>
+
+          <tbody>
+
+            <% prints.forEach(r => { %>
+
+              <tr>
+
+                <td><%= r.student_name %></td>
+
+                <td><%= r.date_fmt %></td>
+
+                <td><%= r.responsible || "" %></td>
+
+                <td><%= r.reason || "" %></td>
+
+                <td><%= r.quantity || 0 %></td>
+
+                <td><%= r.folios %></td>
+
+              </tr>
+
+            <% }) %>
+
+          </tbody>
+
+        </table>
+
+      </div>
+
+    </details>
+
+  </div>
+
+</div>
