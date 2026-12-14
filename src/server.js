@@ -265,10 +265,29 @@ if (filters.group) add('s."group" = ?', filters.group);
   if (filters.package_id) add("s.package_id = ?", Number(filters.package_id));
   if (filters.package_id) add("COALESCE(s.billing_active, false) = ?", true);
 if (filters.q) {
-  w.push(`(LOWER(s.full_name) LIKE $${i} OR s.phone_e164 LIKE $${i + 1})`);
-  p.push(`%${filters.q.toLowerCase()}%`);
-  p.push(`%${filters.q}%`);
-  i += 2;
+
+  const search = String(filters.q)
+    .trim()
+    .slice(0, 100);
+
+  if (search) {
+
+    w.push(`(
+      LOWER(s.full_name) LIKE $${i}
+      OR s.phone_e164 LIKE $${i + 1}
+      OR s.id::text = $${i + 2}
+    )`);
+
+    p.push(
+      `%${search.toLowerCase()}%`,
+      `%${search}%`,
+      search
+    );
+
+    i += 3;
+
+  }
+
 }
   // Restrict cajero to campuses assigned
   if (user.role === "CAJERO") {
@@ -1562,6 +1581,34 @@ app.get("/reports/packages.xlsx", requireAuth, async (req, res) => {
 });
 
 app.get("/students", requireAuth, async (req,res) => {
+
+  const listUser = req.session.user;
+
+  const listPermissions =
+    listUser.permissions || {};
+
+  if (
+    listUser.role !== "ADMIN" &&
+    listPermissions.view_students !== true &&
+    listPermissions.create_students !== true
+  ) {
+
+    return res.status(403).send(
+      "No tienes permiso para consultar alumnos."
+    );
+
+  }
+
+  if (
+    listUser.role === "CAJERO" &&
+    !(listUser.campuses || []).length
+  ) {
+
+    return res.status(403).send(
+      "No tienes campus asignados."
+    );
+
+  }
 
 const filters = {
   campus_id: req.query.campus_id || "",
