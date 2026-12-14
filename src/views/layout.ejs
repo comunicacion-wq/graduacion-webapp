@@ -5,17 +5,201 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><%= title %></title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-  <style>
-    body{background:#f7f7fb;}
-    .sidebar{min-height:100vh;}
-    .nav-link.active{font-weight:600;}
-    .badge-dot{width:10px;height:10px;border-radius:50%;display:inline-block;}
-  </style>
+ <style>
+
+  :root {
+    --portal-blue: #1769e0;
+    --portal-navy: #102746;
+    --portal-background: #f3f6fb;
+    --portal-text: #172b4d;
+  }
+
+  body {
+    background: var(--portal-background);
+    color: var(--portal-text);
+    font-family: system-ui, -apple-system,
+      BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 14px;
+  }
+
+  .navbar {
+    min-height: 65px;
+    box-shadow: 0 2px 10px rgba(15, 35, 65, .05);
+  }
+
+  .navbar-brand {
+    color: var(--portal-navy);
+    font-weight: 750;
+    font-size: 21px;
+  }
+
+  .sidebar {
+    min-height: calc(100vh - 65px);
+    background: var(--portal-navy) !important;
+    border-right: none !important;
+    padding: 12px !important;
+  }
+
+  .sidebar .list-group {
+    background: transparent;
+  }
+
+  .sidebar .list-group-item {
+    background: transparent;
+    color: #dce6f5;
+    border: none;
+    padding: 13px 15px;
+    border-radius: 9px !important;
+    margin-bottom: 5px;
+    font-size: 14px;
+    transition: background .2s, color .2s;
+  }
+
+  .sidebar .list-group-item:hover {
+    background: #223e62;
+    color: white;
+  }
+
+  .sidebar .list-group-item.active {
+    background: var(--portal-blue);
+    color: white;
+    font-weight: 600;
+    box-shadow: 0 3px 10px rgba(23, 105, 224, .25);
+  }
+
+  main {
+    min-width: 0;
+  }
+
+  h3 {
+    font-weight: 750;
+    letter-spacing: -.5px;
+    color: var(--portal-navy);
+    margin-bottom: 18px;
+  }
+
+  h4, h5 {
+    font-weight: 650;
+    color: var(--portal-navy);
+  }
+
+  .card {
+    border: 1px solid #e1e7ef;
+    border-radius: 13px;
+    box-shadow: 0 3px 12px rgba(15, 35, 65, .04);
+  }
+
+  .card-body {
+    padding: 20px;
+  }
+
+  .btn {
+    border-radius: 8px;
+    font-weight: 500;
+    transition: background .15s, border-color .15s;
+  }
+
+  .btn-primary {
+    background: var(--portal-blue);
+    border-color: var(--portal-blue);
+  }
+
+  .form-control,
+  .form-select {
+    border-radius: 8px;
+    border-color: #dce3ec;
+    min-height: 40px;
+  }
+
+  .form-label {
+    font-weight: 500;
+  }
+
+  .table {
+    --bs-table-color: #172b4d;
+    vertical-align: middle;
+  }
+
+  .table thead th {
+    background: #edf2f8;
+    font-size: 13px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+
+  .table td,
+  .table th {
+    padding: 11px;
+  }
+
+  .badge {
+    padding: 6px 9px;
+    border-radius: 7px;
+  }
+
+  .badge-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .progress {
+    border-radius: 20px;
+    background: #e6ebf2;
+  }
+
+  .alert {
+    border-radius: 10px;
+  }
+
+  .nav-link.active {
+    font-weight: 600;
+  }
+
+  @media (max-width: 767px) {
+
+    .sidebar {
+      min-height: auto;
+    }
+
+    main {
+      padding: 15px !important;
+    }
+
+    .card-body {
+      padding: 15px;
+    }
+
+  }
+
+</style>
 </head>
 <body>
 <nav class="navbar navbar-expand-lg bg-white border-bottom">
   <div class="container-fluid">
-    <a class="navbar-brand" href="/">Graduación</a>
+<a class="navbar-brand d-flex align-items-center gap-2"
+   href="/">
+
+  <span style="font-size:28px;">🎓</span>
+
+  <div>
+
+    <div style="font-size:19px; line-height:1.1;">
+      Graduación ITCC
+    </div>
+
+    <div style="font-size:11px;
+      font-weight:400;
+      color:#64748b;">
+
+      Sistema de gestión de graduaciones
+
+    </div>
+
+  </div>
+
+</a>
     <div class="d-flex align-items-center gap-3">
       <a class="btn btn-outline-secondary btn-sm" href="/notifications">🔔 Notificaciones</a>
       <% if (user) { %>
