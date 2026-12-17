@@ -15,7 +15,7 @@ import { fileURLToPath } from "url";
 
 import { v2 as cloudinary } from "cloudinary";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
-import { q } from "./db.js";
+import { q, pool } from "./db.js";
 import {
   registerPhysicalDeliveries,
   ensureDeliveryTables
@@ -9926,76 +9926,259 @@ app.get("/setup-package-prices", requireAuth, requireRole("ADMIN"), async (req, 
     res.status(500).send("Error al preparar precios históricos.");
   }
 });
-app.get("/setup-payment-history-folios",
-  requireAuth,
-  requireRole("ADMIN"),
-  async (req, res) => {
-    try {
-      await q(`
-        ALTER TABLE students
-        ADD COLUMN IF NOT EXISTS payment_history_folio TEXT
-      `);
+// ==========================================
+// GENERACION PERMANENTE DE FOLIOS DE HISTORIAL
+// ==========================================
 
-      await q(`
-        ALTER TABLE students
-        ADD COLUMN IF NOT EXISTS payment_history_folio_created_at TIMESTAMP
-      `);
+async function assignMissingPaymentHistoryFolios(
+  query,
+  studentId = null
+) {
+  return query(`
+    UPDATE students s
 
-      await q(`
-        ALTER TABLE students
-        ADD COLUMN IF NOT EXISTS payment_history_status TEXT
-        NOT NULL DEFAULT 'ACTIVE'
-      `);
+    SET payment_history_folio =
+      'HP-' ||
 
-      await q(`
-        UPDATE students s
-        SET
-          payment_history_folio =
+      COALESCE(
+        (
+          SELECT gy.year::text
+          FROM graduation_years gy
+          WHERE gy.id = s.year_id
+        ),
+        EXTRACT(YEAR FROM NOW())::int::text
+      )
+
+      || '-' ||
+
+      LPAD(
+        s.id::text,
+        GREATEST(6, LENGTH(s.id::text)),
+        '0'
+      ),
+
+      payment_history_folio_created_at =
+        COALESCE(
+          s.payment_history_folio_created_at,
+          NOW()
+        )
+
+    WHERE s.billing_active IS TRUE
+
+      AND NULLIF(
+        BTRIM(s.payment_history_folio),
+        ''
+      ) IS NULL
+
+      AND (
+        $1::int IS NULL
+        OR s.id = $1
+      )
+
+    RETURNING
+      s.id,
+      s.payment_history_folio
+
+  `, [studentId]);
+}
+
+// ==========================================
+// CONFIGURACION AUTOMATICA EN POSTGRESQL
+// ==========================================
+
+async function preparePaymentHistoryFolios() {
+
+  const client = await pool.connect();
+
+  try {
+
+    await client.query("BEGIN");
+
+    await client.query(
+      "SET LOCAL lock_timeout = '5s'"
+    );
+
+    await client.query(
+      "SET LOCAL statement_timeout = '30s'"
+    );
+
+    await client.query(`
+
+      ALTER TABLE students
+
+        ADD COLUMN IF NOT EXISTS
+          payment_history_folio TEXT,
+
+        ADD COLUMN IF NOT EXISTS
+          payment_history_folio_created_at TIMESTAMP,
+
+        ADD COLUMN IF NOT EXISTS
+          payment_history_status TEXT
+          NOT NULL DEFAULT 'ACTIVE';
+
+      CREATE OR REPLACE FUNCTION
+        itcc_assign_payment_history_folio()
+
+      RETURNS TRIGGER AS $folio$
+
+      DECLARE
+
+        folio_year TEXT;
+
+      BEGIN
+
+        IF NEW.billing_active IS TRUE
+
+          AND NULLIF(
+            BTRIM(NEW.payment_history_folio),
+            ''
+          ) IS NULL
+
+        THEN
+
+          SELECT gy.year::text
+          INTO folio_year
+          FROM graduation_years gy
+          WHERE gy.id = NEW.year_id;
+
+          NEW.payment_history_folio :=
+
             'HP-' ||
+
             COALESCE(
-              (
-                SELECT gy.year::text
-                FROM graduation_years gy
-                WHERE gy.id = s.year_id
-              ),
+              folio_year,
               EXTRACT(YEAR FROM NOW())::int::text
-            ) ||
-            '-' ||
-            LPAD(s.id::text, 6, '0'),
+            )
 
-          payment_history_folio_created_at =
-            COALESCE(s.payment_history_folio_created_at, NOW()),
+            || '-' ||
 
-       payment_history_status = 'ACTIVE'
+            LPAD(
+              NEW.id::text,
+              GREATEST(
+                6,
+                LENGTH(NEW.id::text)
+              ),
+              '0'
+            );
 
-        WHERE
-          s.payment_history_folio IS NULL
-          OR TRIM(s.payment_history_folio) = ''
-      `);
+          NEW.payment_history_folio_created_at :=
 
-      await q(`
-        CREATE UNIQUE INDEX IF NOT EXISTS
+            COALESCE(
+              NEW.payment_history_folio_created_at,
+              NOW()
+            );
+
+        END IF;
+
+        RETURN NEW;
+
+      END;
+
+      $folio$ LANGUAGE plpgsql;
+
+      DROP TRIGGER IF EXISTS
+        itcc_payment_history_folio_on_billing
+
+      ON students;
+
+      CREATE TRIGGER
+        itcc_payment_history_folio_on_billing
+
+      BEFORE INSERT OR UPDATE OF
+        billing_active,
+        payment_history_folio
+
+      ON students
+
+      FOR EACH ROW
+
+      EXECUTE FUNCTION
+        itcc_assign_payment_history_folio();
+
+      CREATE UNIQUE INDEX IF NOT EXISTS
         students_payment_history_folio_unique
-        ON students(payment_history_folio)
-      `);
 
-      const result = await q(`
-        SELECT COUNT(*)::int AS total
-        FROM students
-        WHERE payment_history_folio IS NOT NULL
-      `);
+      ON students(payment_history_folio)
+
+      WHERE NULLIF(
+        BTRIM(payment_history_folio),
+        ''
+      ) IS NOT NULL;
+
+    `);
+
+    const result =
+      await assignMissingPaymentHistoryFolios(
+        client.query.bind(client)
+      );
+
+    await client.query("COMMIT");
+
+    return result.rowCount;
+
+  } catch (err) {
+
+    await client.query("ROLLBACK")
+      .catch(rollbackErr => {
+
+        console.error(
+          "Error revirtiendo configuracion de folios:",
+          rollbackErr
+        );
+
+      });
+
+    throw err;
+
+  } finally {
+
+    client.release();
+
+  }
+
+}
+
+// ==========================================
+// RUTA ADMINISTRATIVA DE RECUPERACION
+// ==========================================
+
+app.get(
+  "/setup-payment-history-folios",
+
+  requireAuth,
+
+  requireRole("ADMIN"),
+
+  async (req, res) => {
+
+    try {
+
+      const created =
+        await preparePaymentHistoryFolios();
 
       return res.send(
-        `Folios creados correctamente. Alumnos con folio: ${result.rows[0].total}`
-      );
-    } catch (error) {
-      console.error("Error creando folios permanentes:", error);
 
-      return res
-        .status(500)
-        .send("No fue posible crear los folios permanentes.");
+        "Folios automaticos configurados. " +
+        "Folios faltantes completados: " +
+        created
+
+      );
+
+    } catch (error) {
+
+      console.error(
+        "Error creando folios permanentes:",
+        error
+      );
+
+      return res.status(500).send(
+        "No fue posible preparar los folios permanentes."
+      );
+
     }
+
   }
+
 );
 app.get("/setup-provider-role",
   requireAuth,
@@ -15137,4 +15320,37 @@ app.post(
   }
 );
 const port = process.env.PORT || 3000;
-app.listen(port, () => console.log(`Server running on http://localhost:${port}`));
+
+// ==========================================
+// PREPARAR AUTOMATICAMENTE LOS FOLIOS
+// ==========================================
+
+try {
+
+  const created =
+    await preparePaymentHistoryFolios();
+
+  console.log(
+    "Folios de historial automaticos preparados. Faltantes completados:",
+    created
+  );
+
+} catch (err) {
+
+  console.error(
+    "No se pudo preparar la asignacion automatica de folios de historial:",
+    err
+  );
+
+}
+
+// ==========================================
+// INICIAR SERVIDOR
+// ==========================================
+
+app.listen(
+  port,
+  () => console.log(
+    `Server running on http://localhost:${port}`
+  )
+);
