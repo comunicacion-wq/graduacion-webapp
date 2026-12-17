@@ -2425,155 +2425,355 @@ flash(req,"success","Alumno creado correctamente.");
 return res.redirect(`/students/${studentId}`);
 });
 app.get("/students/graduation-groups/pdf", requireAuth, requireRole("ADMIN"), async (req,res) => {
+  try {
 
-  const { campus, turno, periodo, anio, carrera, grado, grupo } = req.query;
+    const keys = [
+      "campus",
+      "turno",
+      "periodo",
+      "anio",
+      "carrera",
+      "grado",
+      "grupo"
+    ];
 
-  const r = await q(`
-    SELECT
-      s.full_name,
-      s.phone_e164,
-      s.grade,
-      s."group",
-      s.billing_active,
-      c.name AS campus,
-      sh.name AS turno,
-      gp.name AS periodo,
-      gy.year AS anio,
-      ca.name AS carrera,
-      pk.name AS paquete,
-      pk.cost AS paquete_costo,
-      COALESCE(pay.total_paid, 0) AS pagado,
-      CASE 
-        WHEN COALESCE(s.billing_active, false) = true THEN 
-          GREATEST(0, COALESCE(pk.cost,0) - COALESCE(s.discount_amount,0) - COALESCE(pay.total_paid,0))
-        ELSE 0
-      END AS saldo
-    FROM students s
-    LEFT JOIN campuses c ON c.id = s.campus_id
-    LEFT JOIN shifts sh ON sh.id = s.shift_id
-    LEFT JOIN graduation_periods gp ON gp.id = s.period_id
-    LEFT JOIN graduation_years gy ON gy.id = s.year_id
-    LEFT JOIN careers ca ON ca.id = s.career_id
-    LEFT JOIN packages pk ON pk.id = s.package_id
-LEFT JOIN (
-  SELECT
-    student_id,
-    COALESCE(SUM(amount), 0) AS total_refunded
-  FROM graduation_refunds
-  GROUP BY student_id
-) refunds
-  ON refunds.student_id = s.id
-    WHERE
-      c.name = $1
-      AND sh.name = $2
-      AND gp.name = $3
-      AND gy.year::text = $4
-      AND ca.name = $5
-      AND s.grade::text = $6
-      AND s."group" = $7
-    ORDER BY s.full_name ASC
-  `, [
-    campus,
-    turno,
-    periodo,
-    anio,
-    carrera,
-    grado,
-    grupo
-  ]);
-
-  const doc = new PDFDocument({
-    margin: 30,
-    size: "LETTER",
-    layout: "landscape"
-  });
-
-  res.setHeader("Content-Type", "application/pdf");
-
-  res.setHeader(
-    "Content-Disposition",
-    `inline; filename="lista-grupo.pdf"`
-  );
-
-  doc.pipe(res);
-  
-  doc.fontSize(18).text("Lista de grupo", {
-    align: "center"
-  });
-
-  doc.moveDown();
-
-  doc.fontSize(10);
-  doc.text(`Campus: ${campus}     Turno: ${turno}     Periodo: ${periodo}     Año: ${anio}`);
-  doc.text(`Carrera: ${carrera}     Grado: ${grado}     Grupo: ${grupo}`);
-
-  doc.moveDown(1.5);
-
-  let y = doc.y;
-
-  doc.fontSize(9).font("Helvetica-Bold");
-
-  doc.text("#", 30, y, { width: 25 });
-  doc.text("Alumno", 55, y, { width: 190 });
-  doc.text("Teléfono", 250, y, { width: 90 });
-  doc.text("Paquete", 345, y, { width: 75 });
-  doc.text("Cobranza", 425, y, { width: 70 });
-  doc.text("Pagado", 500, y, { width: 70 });
-  doc.text("Saldo", 575, y, { width: 70 });
-  doc.text("Estatus", 650, y, { width: 100 });
-
-  y += 18;
-
-  doc.font("Helvetica");
-
-  r.rows.forEach((s, index) => {
-
-    if (y > 560) {
-      doc.addPage();
-      y = 40;
-
-      doc.fontSize(9).font("Helvetica-Bold");
-      doc.text("#", 30, y, { width: 25 });
-      doc.text("Alumno", 55, y, { width: 190 });
-      doc.text("Teléfono", 250, y, { width: 90 });
-      doc.text("Paquete", 345, y, { width: 75 });
-      doc.text("Cobranza", 425, y, { width: 70 });
-      doc.text("Pagado", 500, y, { width: 70 });
-      doc.text("Saldo", 575, y, { width: 70 });
-      doc.text("Estatus", 650, y, { width: 100 });
-      y += 18;
-      doc.font("Helvetica");
+    if (keys.some(key => typeof req.query[key] !== "string")) {
+      return res.status(400).send(
+        "Los datos del grupo no son válidos."
+      );
     }
 
-    const cobranzaActiva = s.billing_active === true;
-    const pagado = cobranzaActiva ? Number(s.pagado || 0) : 0;
-    const saldo = cobranzaActiva ? Number(s.saldo || 0) : 0;
+    const [
+      campus,
+      turno,
+      periodo,
+      anio,
+      carrera,
+      grado,
+      grupo
+    ] = keys.map(key => req.query[key]);
 
-    let estatus = "Sin apertura";
+    // ==========================================
+    // CONSULTAR ALUMNOS DEL GRUPO
+    // ==========================================
 
-    if (cobranzaActiva && saldo <= 0) {
-      estatus = "Pagado";
-    } else if (cobranzaActiva && pagado > 0 && saldo > 0) {
-      estatus = "Abonando";
-    } else if (cobranzaActiva && pagado <= 0 && saldo > 0) {
-      estatus = "Sin pago";
+    const r = await q(`
+      SELECT
+        s.full_name,
+        s.phone_e164,
+        s.grade,
+        s."group",
+        s.billing_active,
+
+        c.name AS campus,
+        sh.name AS turno,
+        gp.name AS periodo,
+        gy.year AS anio,
+        ca.name AS carrera,
+        pk.name AS paquete,
+
+        COALESCE(
+          s.contracted_package_price,
+          pk.cost,
+          0
+        ) AS paquete_costo,
+
+        COALESCE(
+          pay.total_paid,
+          0
+        ) AS pagado,
+
+        CASE
+          WHEN s.billing_active IS TRUE THEN
+
+            GREATEST(
+              0,
+              COALESCE(
+                s.contracted_package_price,
+                pk.cost,
+                0
+              )
+              - COALESCE(s.discount_amount, 0)
+              - COALESCE(pay.total_paid, 0)
+            )
+
+          ELSE 0
+
+        END AS saldo
+
+      FROM students s
+
+      LEFT JOIN campuses c
+        ON c.id = s.campus_id
+
+      LEFT JOIN shifts sh
+        ON sh.id = s.shift_id
+
+      LEFT JOIN graduation_periods gp
+        ON gp.id = s.period_id
+
+      LEFT JOIN graduation_years gy
+        ON gy.id = s.year_id
+
+      LEFT JOIN careers ca
+        ON ca.id = s.career_id
+
+      LEFT JOIN packages pk
+        ON pk.id = s.package_id
+
+      LEFT JOIN (
+        SELECT
+          student_id,
+          SUM(amount) AS total_paid
+
+        FROM payments
+
+        WHERE status = 'CONFIRMED'
+
+        GROUP BY student_id
+
+      ) pay
+        ON pay.student_id = s.id
+
+      WHERE COALESCE(s.status, 'ACTIVE') = 'ACTIVE'
+
+        AND COALESCE(c.name, '') = $1
+        AND COALESCE(sh.name, '') = $2
+        AND COALESCE(gp.name, '') = $3
+        AND COALESCE(gy.year::text, '') = $4
+        AND COALESCE(ca.name, '') = $5
+        AND COALESCE(s.grade::text, '') = $6
+        AND COALESCE(s."group", '') = $7
+
+      ORDER BY s.full_name ASC
+
+    `, [
+      campus,
+      turno,
+      periodo,
+      anio,
+      carrera,
+      grado,
+      grupo
+    ]);
+
+    // ==========================================
+    // GENERAR PDF DE MANERA SEGURA
+    // ==========================================
+
+    const pdf = await new Promise((resolve, reject) => {
+
+      const doc = new PDFDocument({
+        margin: 30,
+        size: "LETTER",
+        layout: "landscape"
+      });
+
+      const chunks = [];
+
+      doc.on("data", chunk => {
+        chunks.push(chunk);
+      });
+
+      doc.once("error", reject);
+
+      doc.once("end", () => {
+        resolve(Buffer.concat(chunks));
+      });
+
+      // ========================================
+      // COLUMNAS DEL REPORTE
+      // ========================================
+
+      const columns = [
+        ["#", 30, 25],
+        ["Alumno", 55, 190],
+        ["Teléfono", 250, 90],
+        ["Paquete", 345, 75],
+        ["Cobranza", 425, 70],
+        ["Pagado", 500, 70],
+        ["Saldo", 575, 70],
+        ["Estatus", 650, 100]
+      ];
+
+      let y;
+
+      // ========================================
+      // ENCABEZADO DE CADA PÁGINA
+      // ========================================
+
+      function printHeader(newPage = false) {
+
+        if (newPage) {
+          doc.addPage();
+        }
+
+        doc
+          .font("Helvetica")
+          .fontSize(18)
+          .text("Lista de grupo", {
+            align: "center"
+          });
+
+        doc.moveDown();
+
+        doc.fontSize(10);
+
+        doc.text(
+          "Campus: " + campus +
+          "     Turno: " + turno +
+          "     Periodo: " + periodo +
+          "     Año: " + anio
+        );
+
+        doc.text(
+          "Carrera: " + carrera +
+          "     Grado: " + grado +
+          "     Grupo: " + grupo
+        );
+
+        doc.moveDown(1.5);
+
+        y = doc.y;
+
+        doc
+          .fontSize(9)
+          .font("Helvetica-Bold");
+
+        columns.forEach(([label, x, width]) => {
+          doc.text(label, x, y, { width });
+        });
+
+        y += 18;
+
+        doc
+          .font("Helvetica")
+          .fontSize(8);
+
+      }
+
+      printHeader();
+
+      // ========================================
+      // GENERAR LISTADO DE ALUMNOS
+      // ========================================
+
+      r.rows.forEach((s, index) => {
+
+        const cobranzaActiva =
+          s.billing_active === true;
+
+        const pagado = cobranzaActiva
+          ? Number(s.pagado || 0)
+          : 0;
+
+        const saldo = cobranzaActiva
+          ? Number(s.saldo || 0)
+          : 0;
+
+        let estatus = "Sin apertura";
+
+        if (cobranzaActiva && saldo <= 0) {
+
+          estatus = "Pagado";
+
+        } else if (cobranzaActiva && pagado > 0) {
+
+          estatus = "Abonando";
+
+        } else if (cobranzaActiva) {
+
+          estatus = "Sin pago";
+
+        }
+
+        const values = [
+
+          String(index + 1),
+
+          s.full_name || "",
+
+          s.phone_e164 || "",
+
+          s.paquete || "",
+
+          cobranzaActiva
+            ? "Activa"
+            : "No activa",
+
+          "$" + pagado.toFixed(2),
+
+          "$" + saldo.toFixed(2),
+
+          estatus
+
+        ].map(String);
+
+        // Altura automática para evitar textos encimados
+
+        const rowHeight = Math.max(
+          18,
+          ...values.map((value, i) =>
+            doc.heightOfString(value, {
+              width: columns[i][2]
+            }) + 5
+          )
+        );
+
+        // Crear una nueva página cuando sea necesario
+
+        if (y + rowHeight > doc.page.height - 30) {
+          printHeader(true);
+        }
+
+        values.forEach((value, i) => {
+
+          const [, x, width] = columns[i];
+
+          doc.text(value, x, y, { width });
+
+        });
+
+        y += rowHeight;
+
+      });
+
+      doc.end();
+
+    });
+
+    // ==========================================
+    // ENVIAR PDF TERMINADO
+    // ==========================================
+
+    res.setHeader(
+      "Content-Type",
+      "application/pdf"
+    );
+
+    res.setHeader(
+      "Content-Disposition",
+      'inline; filename="lista-grupo.pdf"'
+    );
+
+    return res.send(pdf);
+
+  } catch (err) {
+
+    console.error(
+      "Error descargando lista de grupo:",
+      err
+    );
+
+    if (res.headersSent) {
+      return res.destroy();
     }
 
-    doc.fontSize(8);
+    return res.status(500).send(
+      "No fue posible generar la lista del grupo. Intenta nuevamente."
+    );
 
-    doc.text(String(index + 1), 30, y, { width: 25 });
-    doc.text(s.full_name || "", 55, y, { width: 190 });
-    doc.text(s.phone_e164 || "", 250, y, { width: 90 });
-    doc.text(s.paquete || "", 345, y, { width: 75 });
-    doc.text(cobranzaActiva ? "Activa" : "No activa", 425, y, { width: 70 });
-    doc.text(`$${pagado.toFixed(2)}`, 500, y, { width: 70 });
-    doc.text(`$${saldo.toFixed(2)}`, 575, y, { width: 70 });
-    doc.text(estatus, 650, y, { width: 100 });
-
-    y += 18;
-  });
-
-  doc.end();
+  }
 });
 app.get(
   "/students/:id/payment-history.pdf",
