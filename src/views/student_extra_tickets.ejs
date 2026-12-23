@@ -83,11 +83,20 @@
       Registrar boletos extra
     </h5>
 
+    <% if (!openCashBox) { %>
+      <div class="alert alert-warning">Abre caja del campus antes de vender boletos extra.
+        <a href="/cash/open?campus=<%= student.campus_id %>" class="btn btn-primary">Abrir caja</a>
+      </div>
+    <% } else { %>
+    <div class="alert alert-success">Caja CC-<%= String(openCashBox.id).padStart(8,"0") %></div>
     <form
       method="POST"
       action="/students/<%= student.id %>/extra-tickets"
       id="extraTicketsForm"
     >
+      <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
+      <input type="hidden" name="request_key" value="<%= paymentRequestKey %>">
+      <input type="hidden" name="cash_box_id" value="<%= openCashBox.id %>">
 
       <div class="row g-3">
 
@@ -104,6 +113,7 @@
             name="quantity"
             value="1"
             min="1"
+            max="500"
             step="1"
             required
           >
@@ -123,13 +133,13 @@
             id="unit_price"
             name="unit_price"
             value="200"
-            min="0"
+            min="0.01"
             step="0.01"
             required
           >
 
           <div class="form-text">
-            Actualmente $200. Puedes modificarlo para registrar ventas anteriores.
+            Precio inicial $200. Registra el precio unitario realmente cobrado.
           </div>
 
         </div>
@@ -154,6 +164,12 @@
       </div>
 
 
+      <div class="mt-3">
+        <label class="form-label">Método de pago</label>
+        <select class="form-select" name="method" required>
+          <option>Efectivo</option><option>Transferencia</option><option>Tarjeta</option>
+        </select>
+      </div>
       <div class="mt-3">
 
         <label class="form-label">
@@ -182,7 +198,7 @@
 
         <a
           class="btn btn-outline-secondary"
-          href="/students"
+          href="/finance/collect?student_id=<%= student.id %>"
         >
           Regresar
         </a>
@@ -190,6 +206,7 @@
       </div>
 
     </form>
+    <% } %>
 
   </div>
 </div>
@@ -280,7 +297,10 @@
 
 <td>
 
-  <% if (sale.payment_status === "PAID") { %>
+  <% if (sale.cash_tracked) { %>
+    <a class="btn btn-sm btn-outline-primary mb-1" href="/finance/extra-receipts/<%= sale.id %>">Comprobante</a>
+  <% } %>
+  <% if (canCancel && sale.payment_status === "PAID") { %>
 
     <form
       method="POST"
@@ -289,6 +309,7 @@
       style="margin:0;"
     >
 
+      <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
       <button
         type="submit"
         class="btn btn-sm btn-danger"
@@ -298,7 +319,7 @@
 
     </form>
 
-  <% } else { %>
+  <% } else if (sale.payment_status === "CANCELLED") { %>
 
     <span class="badge bg-secondary">
       CANCELADA
@@ -353,6 +374,7 @@
   }
 
 
+  if (quantity && unitPrice && totalPreview) {
   quantity.addEventListener(
     "input",
     updateTotal
@@ -362,5 +384,7 @@
     "input",
     updateTotal
   );
+  }
 
 </script>
+

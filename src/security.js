@@ -55,6 +55,29 @@ export async function requireAuth(req, res, next) {
     };
 
     res.locals.user = req.session.user;
+
+    // Una cuenta de cobranza necesita una caja abierta expresamente.
+    // Excepciones: abrir caja, consultar sus cortes/comprobantes y cerrar sesión.
+    const financeCashier = user.role === "CAJERO" && user.permissions?.create_payments === true;
+    if (financeCashier) {
+      const route = req.path.replace(/\/+$/, "") || "/";
+      const readOnly = req.method === "GET" || req.method === "HEAD";
+      const exempt = (readOnly && (
+        route === "/logout" || route === "/cash/open" || route === "/cash" ||
+        /^\/cash\/\d+(?:\/pdf|\/evidence\/\d+)?$/.test(route) ||
+        /^\/finance\/(?:extra-)?receipts\/\d+(?:\.pdf)?$/.test(route)
+      )) || (req.method === "POST" && (route === "/cash/open" || /^\/finance\/receipt-share\/(?:PG|BE)\/\d+$/.test(route)));
+      if (!exempt) {
+        const box = await q(
+          "SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=ANY($2::int[]) AND closed_at IS NULL AND manual_opened_at IS NOT NULL LIMIT 1",
+          [user.id, req.session.user.campuses]
+        );
+        if (!box.rows.length) {
+          if (readOnly) return res.redirect("/cash/open");
+          return res.status(409).send("Abre caja antes de realizar esta operación. Vuelve a iniciar desde Mi caja.");
+        }
+      }
+    }
     return next();
 
   } catch (err) {

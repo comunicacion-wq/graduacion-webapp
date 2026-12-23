@@ -73,7 +73,7 @@
     <section class="payment-summary">
       <div class="summary-card"><span class="summary-title">Total del paquete</span><h3>$<%= Number(totals.total_due || 0).toLocaleString("es-MX", {minimumFractionDigits:2,maximumFractionDigits:2}) %></h3></div>
       <div class="summary-card"><span class="summary-title">Total abonado</span><h3>$<%= Number(totals.total_paid || 0).toLocaleString("es-MX", {minimumFractionDigits:2,maximumFractionDigits:2}) %></h3></div>
-      <div class="summary-card balance"><span class="summary-title">Saldo pendiente</span><h3>$<%= Number(totals.balance || 0).toLocaleString("es-MX", {minimumFractionDigits:2,maximumFractionDigits:2}) %></h3></div>
+      <div class="summary-card balance"><span class="summary-title"><%= Number(totals.balance || 0) < 0 ? "Saldo a favor" : "Saldo pendiente" %></span><h3>$<%= Math.abs(Number(totals.balance || 0)).toLocaleString("es-MX", {minimumFractionDigits:2,maximumFractionDigits:2}) %></h3></div>
     </section>
 
     <section class="payments-history-section">

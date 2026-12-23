@@ -33,13 +33,21 @@
       <div class="row g-2">
         <div class="col-12 col-md-3"><div class="text-muted small">Total a pagar</div><div class="fs-5">$<%= Number(totals.total_due).toFixed(2) %></div></div>
         <div class="col-12 col-md-3"><div class="text-muted small">Abonado</div><div class="fs-5">$<%= Number(totals.total_paid).toFixed(2) %></div></div>
-        <div class="col-12 col-md-3"><div class="text-muted small">Saldo</div><div class="fs-5">$<%= Number(totals.balance).toFixed(2) %></div></div>
+        <div class="col-12 col-md-3"><div class="text-muted small"><%= Number(totals.balance) < 0 ? "Saldo a favor" : "Saldo pendiente" %></div><div class="fs-5">$<%= Math.abs(Number(totals.balance)).toFixed(2) %></div></div>
         <div class="col-12 col-md-3"><div class="text-muted small">Paquete</div><div class="fs-6"><%= student.package_name %></div></div>
       </div>
       <hr>
-<% if (canCreatePayment) { %>
+<% if (canCreatePayment && !openCashBox) { %>
+    <div class="alert alert-warning">
+      Abre tu caja para el campus de este alumno antes de registrar el pago.
+      <a href="/cash/open?campus=<%= student.campus_id %>" class="btn btn-primary mt-2">Abrir caja</a>
+    </div>
+<% } else if (canCreatePayment) { %>
+    <% if (canCreateExtra) { %><a class="btn btn-outline-primary mb-3" href="/students/<%= student.id %>/extra-tickets">🎟️ Vender boletos extra</a><% } %>
+    <div class="alert alert-success mb-3">Caja activa CC-<%= String(openCashBox.id).padStart(8,"0") %></div>
 
 <form method="post" action="/finance/collect">
+        <input type="hidden" name="cash_box_id" value="<%= openCashBox.id %>">
         <input type="hidden" name="student_id" value="<%= student.id %>">
         <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
         <input type="hidden" name="request_key" value="<%= paymentRequestKey %>">

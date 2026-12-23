@@ -16,7 +16,7 @@ import { fileURLToPath } from "url";
 import { v2 as cloudinary } from "cloudinary";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
 import { q, pool } from "./db.js";
-import { prepareCashControl, cashCsrf, registerPayment, registerCashControl } from "./cash_control.js";
+import { prepareCashControl, cashCsrf, registerPayment, registerExtraSale, cancelCashExtraSale, registerCashControl, findOpenCashBox } from "./cash_control.js";
 import {
   registerPhysicalDeliveries,
   ensureDeliveryTables
@@ -464,13 +464,9 @@ req.session.user = {
   if (u.role === "PROVEEDOR") {
   return res.redirect("/provider/verify");
 }
-// Una coordinadora de cobranza no necesita autorización para el Dashboard general.
-if (u.role === "CAJERO" && u.permissions?.create_payments === true &&
-    (!req.body.next || req.body.next === "/") &&
-    !(u.permissions?.view_dashboard === true &&
-      u.permissions?.view_financial_indicators === true &&
-      u.permissions?.view_graduation_statistics === true)) {
-  return res.redirect("/finance/collect");
+// El acceso de cobranza empieza en la apertura (o continuación) de su caja.
+if (u.role === "CAJERO" && u.permissions?.create_payments === true) {
+  return res.redirect("/cash/open");
 }
 return res.redirect(req.body.next || "/");
 });
@@ -3071,7 +3067,7 @@ app.get("/students/:id/refund", requireAuth, requireRole("ADMIN"), async (req, r
     );
   }
 });
-app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
+app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_payments"), requirePermission("create_extra_tickets"), requireStudentCampus, async (req, res) => {
   try {
 
     const studentId = Number(req.params.id);
@@ -3084,6 +3080,7 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async 
       `
       SELECT
         s.id,
+        s.campus_id,
         s.full_name,
         s.phone_e164,
         c.name AS campus_name,
@@ -3109,6 +3106,7 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async 
       `
       SELECT
         ets.*,
+        EXISTS(SELECT 1 FROM itcc_cash_extra_movements m WHERE m.sale_id=ets.id) AS cash_tracked,
         u.username AS created_by_name
       FROM extra_ticket_sales ets
       LEFT JOIN users u
@@ -3139,6 +3137,7 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async 
         Number(totalsResult.rows[0]?.total_amount || 0)
     };
 
+    const openCashBox = await findOpenCashBox(req.session.user.id,student.campus_id);
     const body = await new Promise((resolve, reject) => {
 
      res.render(
@@ -3147,7 +3146,11 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async 
     student,
     sales: salesResult.rows,
     totals,
-    dayjs
+    dayjs,
+    canCancel: req.session.user.role === "ADMIN",
+    cashCsrf: cashCsrf(req),
+    paymentRequestKey: crypto.randomUUID(),
+    openCashBox
   },
         (err, html) => {
           if (err) return reject(err);
@@ -3180,438 +3183,9 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async 
     );
   }
 });
-// ==========================================
-// CANCELAR ÚLTIMA OPERACIÓN DE BOLETOS EXTRA
-// ==========================================
-
-app.post(
-  "/students/:studentId/extra-tickets/:saleId/cancel",
-  requireAuth,
-  requireRole("ADMIN"),
-  async (req, res) => {
-    try {
-
-      const studentId =
-        Number(req.params.studentId);
-
-      const saleId =
-        Number(req.params.saleId);
-
-      if (
-        !Number.isInteger(studentId) ||
-        studentId <= 0 ||
-        !Number.isInteger(saleId) ||
-        saleId <= 0
-      ) {
-        return res
-          .status(400)
-          .send("Operación no válida");
-      }
-
-
-      // ==========================================
-      // OBTENER LA VENTA
-      // ==========================================
-
-      const saleResult = await q(
-        `
-        SELECT
-          id,
-          student_id,
-          quantity,
-          unit_price,
-          total_amount,
-          payment_status,
-          created_at
-        FROM extra_ticket_sales
-        WHERE id = $1
-          AND student_id = $2
-        LIMIT 1
-        `,
-        [
-          saleId,
-          studentId
-        ]
-      );
-
-
-      if (saleResult.rows.length === 0) {
-        return res
-          .status(404)
-          .send("Venta no encontrada");
-      }
-
-
-      const sale =
-        saleResult.rows[0];
-
-
-      if (sale.payment_status !== "PAID") {
-        return res
-          .status(400)
-          .send(
-            "Esta operación ya no está activa"
-          );
-      }
-
-
-      // ==========================================
-      // SOLO PERMITIR CANCELAR LA ÚLTIMA VENTA
-      // ==========================================
-
-      const latestPaidResult = await q(
-        `
-        SELECT id
-        FROM extra_ticket_sales
-        WHERE student_id = $1
-          AND payment_status = 'PAID'
-        ORDER BY created_at DESC, id DESC
-        LIMIT 1
-        `,
-        [studentId]
-      );
-
-
-      const latestPaidId =
-        Number(
-          latestPaidResult.rows[0]?.id || 0
-        );
-
-
-      if (latestPaidId !== saleId) {
-        return res
-          .status(400)
-          .send(
-            "Por seguridad solo se puede cancelar la última operación de boletos extra."
-          );
-      }
-
-
-      const quantity =
-        Number(sale.quantity || 0);
-
-
-      // ==========================================
-      // OBTENER LOS ÚLTIMOS BOLETOS EXTRA
-      // DISPONIBLES DEL ALUMNO
-      // ==========================================
-
-      const extraTicketsResult = await q(
-        `
-        SELECT id
-        FROM graduation_tickets
-        WHERE student_id = $1
-          AND ticket_type = 'EXTRA'
-          AND status = 'AVAILABLE'
-        ORDER BY id DESC
-        LIMIT $2
-        `,
-        [
-          studentId,
-          quantity
-        ]
-      );
-
-
-      if (
-        extraTicketsResult.rows.length !== quantity
-      ) {
-        return res
-          .status(400)
-          .send(
-            "No es posible cancelar esta operación porque alguno de sus boletos ya fue utilizado o no está disponible."
-          );
-      }
-
-
-      const ticketIds =
-        extraTicketsResult.rows.map(
-          ticket => Number(ticket.id)
-        );
-
-
-      // ==========================================
-      // CANCELAR LOS BOLETOS
-      // ==========================================
-
-      await q(
-        `
-        UPDATE graduation_tickets
-        SET
-          status = 'CANCELLED',
-          updated_at = NOW()
-        WHERE id = ANY($1::int[])
-        `,
-        [ticketIds]
-      );
-
-
-      // ==========================================
-      // CANCELAR LA VENTA
-      // ==========================================
-
-      await q(
-        `
-        UPDATE extra_ticket_sales
-        SET
-          payment_status = 'CANCELLED',
-          notes = CONCAT(
-            COALESCE(notes, ''),
-            CASE
-              WHEN COALESCE(notes, '') = ''
-              THEN ''
-              ELSE ' | '
-            END,
-            'Operación cancelada por administrador'
-          )
-        WHERE id = $1
-        `,
-        [saleId]
-      );
-
-
-      // ==========================================
-      // AUDITORÍA
-      // ==========================================
-
-      await audit(
-        req,
-        "CANCEL_EXTRA_TICKET_SALE",
-        "student",
-        studentId,
-        {
-          sale_id: saleId,
-          quantity,
-          total_amount:
-            Number(sale.total_amount || 0),
-          ticket_ids:
-            ticketIds
-        }
-      );
-
-
-      return res.redirect(
-        `/students/${studentId}/extra-tickets?cancelled=1`
-      );
-
-
-    } catch (err) {
-
-      console.error(
-        "Error al cancelar boletos extra:",
-        err
-      );
-
-      res
-        .status(500)
-        .send(
-          "Error al cancelar operación de boletos extra"
-        );
-    }
-  }
-);
-app.post("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN"), async (req, res) => {
-  try {
-
-    const studentId = Number(req.params.id);
-
-    const quantity =
-      Number(req.body.quantity || 0);
-
-    const unitPrice =
-      Number(req.body.unit_price || 0);
-
-    const notes =
-      String(req.body.notes || "").trim();
-
-    if (!Number.isInteger(studentId) || studentId <= 0) {
-      return res.status(400).send(
-        "Alumno no válido"
-      );
-    }
-
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-      return res.status(400).send(
-        "La cantidad de boletos no es válida"
-      );
-    }
-
-    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
-      return res.status(400).send(
-        "El precio por boleto no es válido"
-      );
-    }
-
-
-    // ==========================================
-    // CONFIRMAR QUE EL ALUMNO EXISTE
-    // ==========================================
-
-    const studentResult = await q(
-      `
-      SELECT
-        id,
-        full_name
-      FROM students
-      WHERE id = $1
-      LIMIT 1
-      `,
-      [studentId]
-    );
-
-    if (studentResult.rows.length === 0) {
-      return res.status(404).send(
-        "Alumno no encontrado"
-      );
-    }
-
-
-    // ==========================================
-    // CALCULAR TOTAL
-    // ==========================================
-
-    const totalAmount =
-      quantity * unitPrice;
-
-
-    // ==========================================
-    // REGISTRAR VENTA
-    // ==========================================
-
-    const saleResult = await q(
-      `
-      INSERT INTO extra_ticket_sales (
-        student_id,
-        quantity,
-        unit_price,
-        total_amount,
-        payment_status,
-        notes,
-        created_by,
-        created_at
-      )
-      VALUES (
-        $1,
-        $2,
-        $3,
-        $4,
-        'PAID',
-        $5,
-        $6,
-        NOW()
-      )
-      RETURNING id
-      `,
-      [
-        studentId,
-        quantity,
-        unitPrice,
-        totalAmount,
-        notes || null,
-        req.session.user?.id || null
-      ]
-    );
-
-// ==========================================
-// GENERAR BOLETOS EXTRA REALES
-// ==========================================
-
-const currentYear = new Date().getFullYear();
-
-const existingTicketsResult = await q(
-  `
-  SELECT COUNT(*)::int AS total
-  FROM graduation_tickets
-  WHERE student_id = $1
-  `,
-  [studentId]
-);
-
-const existingTickets =
-  Number(existingTicketsResult.rows[0]?.total || 0);
-
-for (let index = 1; index <= quantity; index += 1) {
-
-  const ticketNumber =
-    existingTickets + index;
-
-  const folio =
-    `ITCC-${currentYear}-${studentId}-${String(ticketNumber).padStart(3, "0")}`;
-
-  const secureToken =
-    crypto.randomUUID();
-
-  await q(
-    `
-    INSERT INTO graduation_tickets (
-      student_id,
-      folio,
-      secure_token,
-      ticket_type,
-      status
-    )
-    VALUES (
-      $1,
-      $2,
-      $3,
-      'EXTRA',
-      'AVAILABLE'
-    )
-    `,
-    [
-      studentId,
-      folio,
-      secureToken
-    ]
-  );
-
-}
-    // ==========================================
-    // AUDITORÍA
-    // ==========================================
-
-    await audit(
-      req,
-      "CREATE_EXTRA_TICKET_SALE",
-      "student",
-      studentId,
-      {
-        sale_id:
-          saleResult.rows[0]?.id || null,
-
-        quantity,
-        unit_price:
-          unitPrice,
-
-        total_amount:
-          totalAmount,
-
-        notes
-      }
-    );
-
-
-    // ==========================================
-    // REGRESAR A LA PANTALLA DEL ALUMNO
-    // ==========================================
-
-    return res.redirect(
-      `/students/${studentId}/extra-tickets?created=1`
-    );
-
-
-  } catch (err) {
-
-    console.error(
-      "Error al registrar boletos extra:",
-      err
-    );
-
-    res.status(500).send(
-      "Error al registrar boletos extra"
-    );
-  }
-});
+// Cancelar venta solo por administración, sin borrar su registro de caja.
+app.post("/students/:studentId/extra-tickets/:saleId/cancel", requireAuth, requireRole("ADMIN"), cancelCashExtraSale);
+app.post("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_payments"), requirePermission("create_extra_tickets"), requireStudentCampus, registerExtraSale);
 
 app.post("/students/:id/refund", requireAuth, requireRole("ADMIN"), async (req, res) => {
   try {
@@ -4748,6 +4322,8 @@ if (qtext) {
     }
   }
 
+  const openCashBox = student && hasPermission(user,"create_payments")
+    ? await findOpenCashBox(user.id,student.campus_id) : null;
   const body = await new Promise((resolve, reject) => {
  res.render("collect", {
   q: qtext,
@@ -4759,7 +4335,9 @@ if (qtext) {
     "create_payments"
   ),
   cashCsrf: cashCsrf(req),
-  paymentRequestKey: crypto.randomUUID()
+  paymentRequestKey: crypto.randomUUID(),
+  canCreateExtra: hasPermission(req.session.user,"create_extra_tickets"),
+  openCashBox
 }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Registrar abono", active:"payments", body });
