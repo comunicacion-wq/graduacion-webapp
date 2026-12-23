@@ -41,10 +41,12 @@
 
 <form method="post" action="/finance/collect">
         <input type="hidden" name="student_id" value="<%= student.id %>">
+        <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
+        <input type="hidden" name="request_key" value="<%= paymentRequestKey %>">
         <div class="row g-2">
           <div class="col-12 col-md-4">
             <label class="form-label">Monto a abonar</label>
-            <input class="form-control" name="amount" required>
+            <input class="form-control" type="number" min="0.01" max="99999999.99" step="0.01" name="amount" required>
           </div>
           <div class="col-12 col-md-4">
             <label class="form-label">Método</label>
@@ -60,7 +62,7 @@
           </div>
         </div>
         <div class="mt-3 d-flex gap-2">
-          <button class="btn btn-primary">Guardar abono</button>
+          <button class="btn btn-primary">Guardar abono y generar comprobante</button>
           <a class="btn btn-outline-secondary" href="/students/<%= student.id %>">Volver</a>
         </div>
 </form>

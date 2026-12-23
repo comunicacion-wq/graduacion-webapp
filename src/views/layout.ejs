@@ -500,6 +500,7 @@ const menu = [
   ["Dashboard","/","dashboard","dashboard",can("view_dashboard") && can("view_financial_indicators") && can("view_graduation_statistics")],
   ["Control escolar","/students","students","school",can("view_students") && can("view_payments")],
   ["Finanzas","/finance/collect","payments","finance",can("view_finances") || can("view_payments") || can("create_payments")],
+  [isAdmin ? "Cortes de caja" : "Mi caja","/cash","cash","finance",isAdmin || (user?.role === "CAJERO" && can("create_payments"))],
   ["Adeudos / Cobranza","/arrears","arrears","card",can("view_arrears")],
   ["Gastos","/expenses","expenses","chart",can("view_expenses")],
   ["Proveedores","/settings/expense-contacts","expense_contacts","users",can("view_providers")],

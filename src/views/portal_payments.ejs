@@ -92,6 +92,9 @@
                 <span>Método: <%= payment.method || "No especificado" %></span>
                 <% if (payment.note) { %><span>Nota: <%= payment.note %></span><% } %>
                 <span class="payment-status <%= payment.status === 'CANCELED' ? 'canceled' : '' %>"><%= payment.status === "CANCELED" ? "Cancelado" : "Confirmado" %></span>
+                <% if (payment.status === "CONFIRMED") { %>
+                  <a style="color:#FFC400;font-size:12px;font-weight:800" href="/portal/receipts/<%= payment.id %>.pdf">Descargar comprobante · PG-<%= String(payment.id).padStart(8,"0") %></a>
+                <% } %>
               </div>
               <div class="payment-history-amount">$<%= Number(payment.amount || 0).toLocaleString("es-MX", {minimumFractionDigits:2,maximumFractionDigits:2}) %></div>
             </article>

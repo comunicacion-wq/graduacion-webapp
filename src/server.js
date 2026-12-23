@@ -16,6 +16,7 @@ import { fileURLToPath } from "url";
 import { v2 as cloudinary } from "cloudinary";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
 import { q, pool } from "./db.js";
+import { prepareCashControl, cashCsrf, registerPayment, registerCashControl } from "./cash_control.js";
 import {
   registerPhysicalDeliveries,
   ensureDeliveryTables
@@ -462,6 +463,14 @@ req.session.user = {
   await audit(req, "LOGIN", "USER", u.id, {});
   if (u.role === "PROVEEDOR") {
   return res.redirect("/provider/verify");
+}
+// Una coordinadora de cobranza no necesita autorización para el Dashboard general.
+if (u.role === "CAJERO" && u.permissions?.create_payments === true &&
+    (!req.body.next || req.body.next === "/") &&
+    !(u.permissions?.view_dashboard === true &&
+      u.permissions?.view_financial_indicators === true &&
+      u.permissions?.view_graduation_statistics === true)) {
+  return res.redirect("/finance/collect");
 }
 return res.redirect(req.body.next || "/");
 });
@@ -4748,74 +4757,15 @@ if (qtext) {
   canCreatePayment: hasPermission(
     req.session.user,
     "create_payments"
-  )
+  ),
+  cashCsrf: cashCsrf(req),
+  paymentRequestKey: crypto.randomUUID()
 }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Registrar abono", active:"payments", body });
 });
 
-app.post("/finance/collect", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_payments"), async (req,res) => {
-  const permissions = req.session.user?.permissions || {};
-
-  if (req.session.user.role !== "ADMIN" && permissions.create_payments !== true) {
-    return res.status(403).send("No autorizado");
-  }
-
-  const { student_id, amount, method, note } = req.body;
-  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) return res.status(400).send("Monto invalido");
-  const studentId = Number(student_id);
-
-  const info = await getStudentTotals(studentId);
-  if (!info) return res.status(404).send("No encontrado");
-
-  if (req.session.user.role === "CAJERO" && !(req.session.user.campuses || []).includes(info.student.campus_id)) {
-    return res.status(403).send("No autorizado");
-  }
-
-  await q(
-    `INSERT INTO payments(student_id, amount, method, note, created_by) VALUES ($1,$2,$3,$4,$5)`,
-    [studentId, Number(amount), method || "Efectivo", note || "", req.session.user.id]
-  );
-
-  const updated = await getStudentTotals(studentId);
-  const student = updated.student;
-  const totalPaid = Number(updated.totals?.total_paid || 0).toFixed(2);
-  const remaining = Number(updated.totals?.balance || 0).toFixed(2);
-  const paidNow = Number(amount || 0).toFixed(2);
-
-  const phone = (student.phone_e164 || "").replace("+", "").trim();
-
-  const message = `Hola ${student.full_name} 👋
-
-Registramos tu abono de $${paidNow} 💵
-
-Total abonado: $${totalPaid}
-Saldo pendiente: $${remaining}
-
-Gracias por tu pago 🙌`;
-
-  const encodedMessage = encodeURIComponent(message);
-  const whatsappLink = phone
-    ? `https://wa.me/${phone}?text=${encodedMessage}`
-    : null;
-
-  await audit(req, "CREATE_PAYMENT", "PAYMENT", null, {
-    student_id: studentId,
-    amount: Number(amount)
-  });
-
-  await q(
-    `INSERT INTO message_log(student_id,to_phone_e164,type,body,status) VALUES ($1,$2,$3,$4,$5)`,
-    [studentId, student.phone_e164, "ABONO", message, whatsappLink ? "PENDING_MANUAL" : "NO_PHONE"]
-  );
-
-  if (whatsappLink) {
-    return res.redirect(whatsappLink);
-  }
-
-  flash(req, "success", "Abono registrado correctamente.");
-  return res.redirect(`/students/${studentId}`);
-});
+app.post("/finance/collect", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_payments"), registerPayment);
 
 // Serve generated PDFs (for mediaUrl). In production, host publicly.
 app.get("/pdf/:name", requireAuth, requireRole("ADMIN"), async (req,res) => {
@@ -15319,6 +15269,9 @@ app.post(
     }
   }
 );
+// Módulo de comprobantes y cortes de caja (independiente del historial y boletos).
+registerCashControl(app, render, requireStudentPortal);
+
 const port = process.env.PORT || 3000;
 
 // ==========================================
@@ -15347,6 +15300,12 @@ try {
 // ==========================================
 // INICIAR SERVIDOR
 // ==========================================
+
+try {
+  await prepareCashControl();
+} catch (err) {
+  console.error("Error preparando control de caja. Registro de abonos suspendido hasta corregir:", err);
+}
 
 app.listen(
   port,

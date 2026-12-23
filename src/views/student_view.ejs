@@ -61,6 +61,9 @@
       <td><%= p.status %></td>
       <td><%= p.created_by_username || '' %></td>
       <td class="text-end">
+        <% if (user.role === "ADMIN" || user.permissions?.download_receipts === true || (user.permissions?.create_payments === true && Number(p.created_by) === Number(user.id))) { %>
+          <a class="btn btn-sm btn-outline-primary" href="/finance/receipts/<%= p.id %>.pdf">Comprobante PG-<%= String(p.id).padStart(8,"0") %></a>
+        <% } %>
 <% if (
   user.role === "ADMIN" ||
   user.permissions?.cancel_payments === true
