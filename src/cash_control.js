@@ -29,24 +29,32 @@ const historicalName=(name,username)=>name || (username ? "Usuario: "+username+"
 // Responsable del cobro: jamás se obtiene del usuario que consulta o imprime.
 export function paymentResponsibility(r){
   const saved=String(r.owner_staff_label||"").trim();
+  const archived=String(r.retained_staff_label||"").trim();
   const current=String(r.current_staff_label||"").trim();
-  const account=String(r.owner_name||r.current_username||"").trim();
-  if(saved)return {name:saved,department:r.owner_staff_department||"Área no registrada al cobrar",campus:r.origin_campus_name||r.campus_name||"",note:"",account};
-  if(current && (!r.owner_name || r.owner_name===r.current_username))return {name:current,department:r.current_staff_department||"",campus:r.origin_campus_name||r.campus_name||"",note:"Identidad actual de la cuenta; nombre no guardado al cobrar",account};
-  return {name:account?"Usuario: "+account:r.owner_user_id?"Cuenta ID "+r.owner_user_id:"Responsable no registrado",department:"Área no registrada al cobrar",campus:r.origin_campus_name||r.campus_name||"",note:"Nombre histórico no disponible",account};
+  const account=String(r.owner_name||r.retained_username||r.current_username||"").trim();
+  const campus=r.origin_campus_name||r.campus_name||"";
+  const currentMatches=!account||account===r.current_username;
+  const dept=r.owner_staff_department||r.retained_staff_department||(currentMatches?r.current_staff_department:"")||"";
+  if(saved)return {name:saved,department:dept,campus,note:"",account,source:"Nombre guardado al cobrar",identified:true};
+  if(archived)return {name:archived,department:dept,campus,note:"",account,source:r.retained_source==="ADMIN_CONFIRMED"?"Identidad histórica confirmada por Administración General":r.retained_source==="CAPTURED"?"Nombre guardado al cobrar":"Nombre recuperado y conservado de la cuenta original",identified:true};
+  if(current&&currentMatches)return {name:current,department:dept,campus,note:"",account,source:"Nombre del perfil de la cuenta original",identified:true};
+  const uid=r.retained_user_id||r.owner_user_id;
+  return {name:account?"Usuario: "+account:uid?"Cuenta ID "+uid:"Responsable sin registro",department:dept,campus,note:"",account,source:"Solo se conserva la cuenta original; falta nombre completo",identified:false};
 }
 const currentIdentityColumns=`
   u.username AS current_username,
   CASE WHEN NULLIF(BTRIM(u.staff_full_name),'') IS NOT NULL THEN CONCAT_WS(' ',NULLIF(BTRIM(u.staff_title),''),BTRIM(u.staff_full_name)) END AS current_staff_label,
-  CASE u.role WHEN 'ADMIN' THEN 'Coordinación General de Graduaciones' WHEN 'CAJERO' THEN 'Coordinación de Finanzas' ELSE NULL END AS current_staff_department`;
+  CASE u.role WHEN 'ADMIN' THEN 'Coordinación General de Graduaciones' WHEN 'CAJERO' THEN 'Coordinación de Finanzas' ELSE NULL END AS current_staff_department,
+  a.owner_user_id AS retained_user_id,a.owner_username AS retained_username,a.staff_label AS retained_staff_label,a.staff_department AS retained_staff_department,a.identity_source AS retained_source`;
 
 // Mismo origen para el historial PDF, Control escolar y Mis pagos.
 export async function listStudentPayments(studentId,query=q,confirmedOnly=false){
-  const {rows}=await query(`SELECT p.*, COALESCE(m.owner_user_id,p.created_by) AS owner_user_id,
-    m.owner_name,m.owner_staff_label,m.owner_staff_department,m.campus_name AS origin_campus_name,
+  const {rows}=await query(`SELECT p.*, COALESCE(m.owner_user_id,a.owner_user_id,p.created_by) AS owner_user_id,
+    COALESCE(m.owner_name,a.owner_username,u.username) AS owner_name,m.owner_staff_label,m.owner_staff_department,m.campus_name AS origin_campus_name,
     ${currentIdentityColumns}
     FROM payments p LEFT JOIN itcc_cash_movements m ON m.payment_id=p.id
-    LEFT JOIN users u ON u.id=COALESCE(m.owner_user_id,p.created_by)
+    LEFT JOIN itcc_payment_responsibles a ON a.kind='PG' AND a.origin_id=p.id
+    LEFT JOIN users u ON u.id=COALESCE(m.owner_user_id,a.owner_user_id,p.created_by)
     WHERE p.student_id=$1 ${confirmedOnly?"AND p.status='CONFIRMED'":""}
     ORDER BY p.created_at ${confirmedOnly?"ASC":"DESC"},p.id ${confirmedOnly?"ASC":"DESC"}`,[studentId]);
   return rows.map(r=>({...r,responsible:paymentResponsibility(r)}));
@@ -166,6 +174,67 @@ export async function prepareCashControl(){
         sale_id INTEGER PRIMARY KEY REFERENCES itcc_cash_extra_movements(sale_id),
         pdf_bytes BYTEA NOT NULL, sha256 TEXT NOT NULL, generated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
       );
+      -- Identidad histórica independiente de la cuenta de acceso. No cambia saldos ni cortes.
+      CREATE TABLE IF NOT EXISTS itcc_payment_responsibles (
+        kind TEXT NOT NULL CHECK(kind IN ('PG','BE')), origin_id INTEGER NOT NULL,
+        owner_user_id INTEGER, owner_username TEXT, staff_label TEXT, staff_department TEXT,
+        identity_source TEXT NOT NULL, captured_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY(kind,origin_id)
+      );
+      CREATE INDEX IF NOT EXISTS itcc_payment_responsibles_owner ON itcc_payment_responsibles(owner_user_id);
+      WITH originals AS (
+        SELECT 'PG'::text AS kind,p.id AS origin_id,COALESCE(m.owner_user_id,p.created_by) AS uid,m.owner_name,m.owner_staff_label,m.owner_staff_department
+        FROM payments p LEFT JOIN itcc_cash_movements m ON m.payment_id=p.id
+        UNION ALL
+        SELECT 'BE',e.id,COALESCE(m.owner_user_id,e.created_by),m.owner_name,m.owner_staff_label,m.owner_staff_department
+        FROM extra_ticket_sales e LEFT JOIN itcc_cash_extra_movements m ON m.sale_id=e.id
+      ), identities AS (
+        SELECT o.*,u.username AS current_username,
+          CASE WHEN NULLIF(BTRIM(u.staff_full_name),'') IS NOT NULL AND (o.owner_name IS NULL OR o.owner_name=u.username)
+            THEN CONCAT_WS(' ',NULLIF(BTRIM(u.staff_title),''),BTRIM(u.staff_full_name)) END AS profile_label,
+          CASE WHEN o.owner_name IS NULL OR o.owner_name=u.username THEN
+            CASE u.role WHEN 'ADMIN' THEN 'Coordinación General de Graduaciones' WHEN 'CAJERO' THEN 'Coordinación de Finanzas' ELSE NULL END END AS profile_department
+        FROM originals o LEFT JOIN users u ON u.id=o.uid
+      )
+      INSERT INTO itcc_payment_responsibles(kind,origin_id,owner_user_id,owner_username,staff_label,staff_department,identity_source)
+        SELECT kind,origin_id,uid,COALESCE(owner_name,current_username),COALESCE(NULLIF(owner_staff_label,''),profile_label),
+          COALESCE(NULLIF(owner_staff_department,''),profile_department),
+          CASE WHEN NULLIF(owner_staff_label,'') IS NOT NULL THEN 'CAPTURED' WHEN profile_label IS NOT NULL THEN 'PROFILE_RECOVERED' ELSE 'ACCOUNT_ONLY' END
+        FROM identities WHERE uid IS NOT NULL OR owner_name IS NOT NULL OR owner_staff_label IS NOT NULL
+      ON CONFLICT(kind,origin_id) DO UPDATE SET
+        staff_label=COALESCE(itcc_payment_responsibles.staff_label,EXCLUDED.staff_label),
+        staff_department=COALESCE(itcc_payment_responsibles.staff_department,EXCLUDED.staff_department),
+        identity_source=CASE WHEN itcc_payment_responsibles.staff_label IS NULL AND EXCLUDED.staff_label IS NOT NULL THEN EXCLUDED.identity_source ELSE itcc_payment_responsibles.identity_source END
+      WHERE itcc_payment_responsibles.owner_user_id IS NOT DISTINCT FROM EXCLUDED.owner_user_id
+        AND itcc_payment_responsibles.owner_username IS NOT DISTINCT FROM EXCLUDED.owner_username
+        AND (itcc_payment_responsibles.staff_label IS NULL OR itcc_payment_responsibles.staff_department IS NULL);
+      -- Al completar un perfil antiguo, conserva el nombre para cada cobro previo.
+      -- Una identidad ya guardada nunca se reemplaza al editar o desactivar la cuenta.
+      CREATE OR REPLACE FUNCTION itcc_keep_responsible_profile() RETURNS TRIGGER AS $identity$
+      DECLARE profile_name TEXT; profile_department TEXT; profile_username TEXT; profile_id INTEGER; profile_role TEXT;
+      BEGIN
+        IF TG_OP='DELETE' OR TG_WHEN='BEFORE' THEN
+          profile_id:=OLD.id; profile_username:=OLD.username; profile_role:=OLD.role::text;
+          IF NULLIF(BTRIM(OLD.staff_full_name),'') IS NOT NULL THEN profile_name:=CONCAT_WS(' ',NULLIF(BTRIM(OLD.staff_title),''),BTRIM(OLD.staff_full_name)); END IF;
+        ELSE
+          profile_id:=NEW.id; profile_username:=NEW.username; profile_role:=NEW.role::text;
+          IF NULLIF(BTRIM(NEW.staff_full_name),'') IS NOT NULL THEN profile_name:=CONCAT_WS(' ',NULLIF(BTRIM(NEW.staff_title),''),BTRIM(NEW.staff_full_name)); END IF;
+        END IF;
+        profile_department:=CASE profile_role WHEN 'ADMIN' THEN 'Coordinación General de Graduaciones' WHEN 'CAJERO' THEN 'Coordinación de Finanzas' ELSE NULL END;
+        IF profile_name IS NOT NULL OR profile_department IS NOT NULL THEN
+          UPDATE itcc_payment_responsibles SET staff_label=COALESCE(staff_label,profile_name),
+            staff_department=COALESCE(staff_department,profile_department),
+            identity_source=CASE WHEN staff_label IS NULL AND profile_name IS NOT NULL THEN 'PROFILE_RECOVERED' ELSE identity_source END
+          WHERE owner_user_id=profile_id AND owner_username=profile_username
+            AND (staff_label IS NULL OR staff_department IS NULL);
+        END IF;
+        IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+      END; $identity$ LANGUAGE plpgsql;
+      DROP TRIGGER IF EXISTS itcc_preserve_responsible_before ON users;
+      CREATE TRIGGER itcc_preserve_responsible_before BEFORE UPDATE OF username,role,staff_full_name,staff_title OR DELETE ON users FOR EACH ROW EXECUTE FUNCTION itcc_keep_responsible_profile();
+      DROP TRIGGER IF EXISTS itcc_preserve_responsible_after ON users;
+      CREATE TRIGGER itcc_preserve_responsible_after AFTER UPDATE OF username,role,staff_full_name,staff_title ON users FOR EACH ROW EXECUTE FUNCTION itcc_keep_responsible_profile();
       ALTER TABLE itcc_cash_receipt_files ADD COLUMN IF NOT EXISTS receipt_format SMALLINT NOT NULL DEFAULT 1;
       ALTER TABLE itcc_cash_extra_receipts ADD COLUMN IF NOT EXISTS receipt_format SMALLINT NOT NULL DEFAULT 1;
       CREATE SEQUENCE IF NOT EXISTS itcc_receipt_reissue_seq;
@@ -266,7 +335,7 @@ export async function prepareCashControl(){
     `);
   });
   ready=true;
-  console.log("ITCC v1.4: control de caja, reportes y anulación revisada de boletos de prueba preparados.");
+  console.log("ITCC v2.2: control de caja, reportes y anulación revisada de boletos de prueba preparados.");
 }
 function safe(fn){
   return async (req,res)=>{
@@ -325,7 +394,7 @@ export const registerPayment = safe(async (req,res)=>{
     // Si falla la generación/guardado, no se confirma el pago ni su movimiento.
     const original={...snapshot,payment_status:"CONFIRMED",tracked:true,total_paid_after:totals.paid,balance_after:(remaining/100).toFixed(2)};
     const bytes=await receiptBytes(original);
-    await c.query("INSERT INTO itcc_cash_receipt_files(payment_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,2)",[pid,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
+    await c.query("INSERT INTO itcc_cash_receipt_files(payment_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,3)",[pid,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
     const message=paymentMessage(s.full_name,paid,pid,totals.paid,remaining);
     await log(c,u,"CREATE_PAYMENT","PAYMENT",pid,{student_id:studentId,amount:Number(paid),method,folio:folio("PG",pid)});
     await c.query("INSERT INTO message_log(student_id,to_phone_e164,type,body,status) VALUES($1,$2,$3,$4,$5)",[studentId,s.phone_e164,"ABONO",message,s.phone_e164?"PENDING_MANUAL":"NO_PHONE"]);
@@ -376,7 +445,7 @@ export const registerExtraSale = safe(async(req,res)=>{
     const m=(await c.query("SELECT * FROM itcc_cash_extra_movements WHERE sale_id=$1",[saleId])).rows[0];
     if(!m)throw new Error("No se registró la venta en caja");
     const bytes=await receiptBytes({...m,tracked:true,payment_status:"CONFIRMED"});
-    await c.query("INSERT INTO itcc_cash_extra_receipts(sale_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,2)",[saleId,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
+    await c.query("INSERT INTO itcc_cash_extra_receipts(sale_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,3)",[saleId,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
     await log(c,u,"CREATE_EXTRA_TICKET_SALE","student",studentId,{sale_id:saleId,quantity,unit_price:unitPrice,total_amount:total,method,notes});
     return saleId;
   });
@@ -407,7 +476,7 @@ async function getExtraReceipt(sid){
     ${currentIdentityColumns},
     CASE WHEN e.id IS NULL THEN 'ELIMINADO' WHEN e.payment_status IS DISTINCT FROM 'PAID' THEN COALESCE(e.payment_status,'NO VIGENTE')
       WHEN e.quantity IS DISTINCT FROM m.quantity OR e.unit_price IS DISTINCT FROM m.unit_price OR e.total_amount IS DISTINCT FROM m.amount OR e.itcc_payment_method IS DISTINCT FROM m.method OR e.student_id IS DISTINCT FROM m.student_id OR e.created_by IS DISTINCT FROM m.owner_user_id THEN 'MODIFICADO' ELSE 'CONFIRMED' END AS payment_status
-    FROM itcc_cash_extra_movements m LEFT JOIN extra_ticket_sales e ON e.id=m.sale_id LEFT JOIN students s ON s.id=m.student_id LEFT JOIN users u ON u.id=m.owner_user_id WHERE m.sale_id=$1`,[sid])).rows[0];
+    FROM itcc_cash_extra_movements m LEFT JOIN extra_ticket_sales e ON e.id=m.sale_id LEFT JOIN students s ON s.id=m.student_id LEFT JOIN itcc_payment_responsibles a ON a.kind='BE' AND a.origin_id=m.sale_id LEFT JOIN users u ON u.id=m.owner_user_id WHERE m.sale_id=$1`,[sid])).rows[0];
 }
 async function getExtraBytes(r){
   return receiptDocument(r);
@@ -425,11 +494,11 @@ async function getReceipt(pid){
          WHEN p.status::text IS DISTINCT FROM 'CONFIRMED' THEN COALESCE(p.status::text,'NO VIGENTE')
          WHEN p.amount IS DISTINCT FROM m.amount OR p.method::text IS DISTINCT FROM m.method OR p.student_id IS DISTINCT FROM m.student_id OR p.created_by IS DISTINCT FROM m.owner_user_id THEN 'MODIFICADO'
          ELSE 'CONFIRMED' END AS payment_status, TRUE AS tracked
-    FROM itcc_cash_movements m LEFT JOIN payments p ON p.id=m.payment_id LEFT JOIN students s ON s.id=m.student_id LEFT JOIN users u ON u.id=m.owner_user_id WHERE m.payment_id=$1`,[pid])).rows[0];
+    FROM itcc_cash_movements m LEFT JOIN payments p ON p.id=m.payment_id LEFT JOIN students s ON s.id=m.student_id LEFT JOIN itcc_payment_responsibles a ON a.kind='PG' AND a.origin_id=m.payment_id LEFT JOIN users u ON u.id=m.owner_user_id WHERE m.payment_id=$1`,[pid])).rows[0];
   if(row) return row;
-  return (await q(`SELECT p.id AS payment_id,p.student_id,s.full_name AS student_name,s.phone_e164 AS student_phone,s.campus_id,c.name AS campus_name,p.created_by AS owner_user_id,u.username AS owner_name,p.amount,p.method,p.created_at AS recorded_at,p.status::text AS payment_status,FALSE AS tracked,
+  return (await q(`SELECT p.id AS payment_id,p.student_id,s.full_name AS student_name,s.phone_e164 AS student_phone,s.campus_id,c.name AS campus_name,COALESCE(a.owner_user_id,p.created_by) AS owner_user_id,COALESCE(a.owner_username,u.username) AS owner_name,p.amount,p.method,p.created_at AS recorded_at,p.status::text AS payment_status,FALSE AS tracked,
     ${currentIdentityColumns}
-    FROM payments p JOIN students s ON s.id=p.student_id LEFT JOIN campuses c ON c.id=s.campus_id LEFT JOIN users u ON u.id=p.created_by WHERE p.id=$1`,[pid])).rows[0];
+    FROM payments p JOIN students s ON s.id=p.student_id LEFT JOIN campuses c ON c.id=s.campus_id LEFT JOIN itcc_payment_responsibles a ON a.kind='PG' AND a.origin_id=p.id LEFT JOIN users u ON u.id=COALESCE(a.owner_user_id,p.created_by) WHERE p.id=$1`,[pid])).rows[0];
 }
 function statusText(r){
   return r.payment_status==="CONFIRMED"?"CONFIRMADO":["CANCELED","CANCELLED"].includes(r.payment_status)?"CANCELADO":"NO VIGENTE ("+String(r.payment_status||"")+")";
@@ -491,7 +560,7 @@ function receiptBytes(r,emission=null){
     const paragraphs=[
       ["RECIBIÓ Y REGISTRÓ EL PAGO",true,10],
       [receiver.name,true,12],
-      [receiver.department||"Área no registrada",false,9],
+      ...(receiver.department?[[receiver.department,false,9]]:[]),
       ...(receiver.note?[[receiver.note+(receiver.account?" · Cuenta: "+receiver.account:""),false,8]]:[]),
       ["EMITIDO POR: "+actor.name,true,10],
       [actor.department+" · "+(r.campus_name||"Campus no registrado"),false,9],
@@ -524,9 +593,9 @@ async function receiptDocument(r,requestedActor=null){
     "SELECT pdf_bytes,sha256,receipt_format FROM itcc_cash_extra_receipts WHERE sale_id=$1",[originId])).rows[0]:null;
   if(original && original.sha256 && crypto.createHash("sha256").update(original.pdf_bytes).digest("hex")!==original.sha256)fail(409,"El PDF original no coincide con su huella.");
   // Nueva versión original: descargas del alumno o del emisor conservan el archivo exacto.
-  if(r.payment_status==="CONFIRMED" && Number(original?.receipt_format)>=2 && (!requestedActor||Number(requestedActor.id)===Number(r.owner_user_id)))return original.pdf_bytes;
+  if(r.payment_status==="CONFIRMED" && Number(original?.receipt_format)>=3 && (!requestedActor||Number(requestedActor.id)===Number(r.owner_user_id)))return original.pdf_bytes;
   const actor=requestedActor||systemReceiptIssuer,receiver=paymentResponsibility(r);
-  const sourceFields=[kind,originId,r.student_id,r.student_name,r.campus_name,r.box_id,r.owner_user_id,r.recorded_at,r.amount,r.method,r.quantity,r.unit_price,r.payment_status,r.total_paid_after,r.balance_after,receiver,actor];
+  const sourceFields=["v2.2",kind,originId,r.student_id,r.student_name,r.campus_name,r.box_id,r.owner_user_id,r.recorded_at,r.amount,r.method,r.quantity,r.unit_price,r.payment_status,r.total_paid_after,r.balance_after,receiver,actor];
   const fingerprint=crypto.createHash("sha256").update(JSON.stringify(sourceFields)).digest("hex");
   const existing=(await q("SELECT pdf_bytes,sha256 FROM itcc_receipt_reissues WHERE fingerprint=$1",[fingerprint])).rows[0];
   if(existing){
@@ -539,7 +608,7 @@ async function receiptDocument(r,requestedActor=null){
   const sha=crypto.createHash("sha256").update(bytes).digest("hex");
   const result=await q(`INSERT INTO itcc_receipt_reissues(code,fingerprint,kind,origin_id,student_id,student_name,campus_name,amount,status_at_issue,receiver_name,receiver_department,receiver_note,receiver_user_id,actor_name,actor_department,actor_username,actor_user_id,generated_at,pdf_bytes,sha256)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-    ON CONFLICT(fingerprint) DO NOTHING RETURNING pdf_bytes`,[code,fingerprint,kind,originId,r.student_id,r.student_name||"No registrado",r.campus_name||"No registrado",r.amount,r.payment_status||"NO VIGENTE",receiver.name,receiver.department,receiver.note,r.owner_user_id||null,actor.name,actor.department,actor.username||null,actor.id||null,generatedAt,bytes,sha]);
+    ON CONFLICT(fingerprint) DO NOTHING RETURNING pdf_bytes`,[code,fingerprint,kind,originId,r.student_id,r.student_name||"No registrado",r.campus_name||"No registrado",r.amount,r.payment_status||"NO VIGENTE",receiver.name,receiver.department,receiver.source,r.owner_user_id||null,actor.name,actor.department,actor.username||null,actor.id||null,generatedAt,bytes,sha]);
   if(result.rows.length)return result.rows[0].pdf_bytes;
   const concurrent=(await q("SELECT pdf_bytes,sha256 FROM itcc_receipt_reissues WHERE fingerprint=$1",[fingerprint])).rows[0];
   if(!concurrent || crypto.createHash("sha256").update(concurrent.pdf_bytes).digest("hex")!==concurrent.sha256)fail(409,"No se pudo recuperar la copia archivada.");
@@ -584,12 +653,14 @@ async function loadBox(req,query=q){
 }
 async function movements(b,query=q){
   return (await query(`SELECT m.*,CASE WHEN p.id IS NULL THEN 'ELIMINADO' WHEN p.status::text IS DISTINCT FROM 'CONFIRMED' THEN COALESCE(p.status::text,'NO VIGENTE') WHEN p.amount IS DISTINCT FROM m.amount OR p.method::text IS DISTINCT FROM m.method OR p.student_id IS DISTINCT FROM m.student_id OR p.created_by IS DISTINCT FROM m.owner_user_id THEN 'MODIFICADO' ELSE 'CONFIRMED' END AS payment_status,
-    EXISTS(SELECT 1 FROM itcc_cash_payment_events e WHERE e.payment_id=m.payment_id) AS changed
-    FROM itcc_cash_movements m LEFT JOIN payments p ON p.id=m.payment_id WHERE m.box_id=$1 ORDER BY m.recorded_at,m.payment_id`,[b.id])).rows;
+    EXISTS(SELECT 1 FROM itcc_cash_payment_events e WHERE e.payment_id=m.payment_id) AS changed,
+    ${currentIdentityColumns}
+    FROM itcc_cash_movements m LEFT JOIN payments p ON p.id=m.payment_id LEFT JOIN itcc_payment_responsibles a ON a.kind='PG' AND a.origin_id=m.payment_id LEFT JOIN users u ON u.id=m.owner_user_id WHERE m.box_id=$1 ORDER BY m.recorded_at,m.payment_id`,[b.id])).rows;
 }
 async function extras(b,query=q){
-  return (await query(`SELECT x.*, CASE WHEN e.id IS NULL THEN 'ELIMINADO' WHEN e.payment_status IS DISTINCT FROM 'PAID' THEN COALESCE(e.payment_status,'NO VIGENTE') WHEN e.total_amount IS DISTINCT FROM x.amount OR e.quantity IS DISTINCT FROM x.quantity OR e.unit_price IS DISTINCT FROM x.unit_price OR e.itcc_payment_method IS DISTINCT FROM x.method OR e.student_id IS DISTINCT FROM x.student_id OR e.created_by IS DISTINCT FROM x.owner_user_id THEN 'MODIFICADO' ELSE 'CONFIRMED' END AS payment_status
-    FROM itcc_cash_extra_movements x LEFT JOIN extra_ticket_sales e ON e.id=x.sale_id WHERE x.box_id=$1 ORDER BY x.recorded_at,x.sale_id`,[b.id])).rows;
+  return (await query(`SELECT x.*, CASE WHEN e.id IS NULL THEN 'ELIMINADO' WHEN e.payment_status IS DISTINCT FROM 'PAID' THEN COALESCE(e.payment_status,'NO VIGENTE') WHEN e.total_amount IS DISTINCT FROM x.amount OR e.quantity IS DISTINCT FROM x.quantity OR e.unit_price IS DISTINCT FROM x.unit_price OR e.itcc_payment_method IS DISTINCT FROM x.method OR e.student_id IS DISTINCT FROM x.student_id OR e.created_by IS DISTINCT FROM x.owner_user_id THEN 'MODIFICADO' ELSE 'CONFIRMED' END AS payment_status,
+    ${currentIdentityColumns}
+    FROM itcc_cash_extra_movements x LEFT JOIN extra_ticket_sales e ON e.id=x.sale_id LEFT JOIN itcc_payment_responsibles a ON a.kind='BE' AND a.origin_id=x.sale_id LEFT JOIN users u ON u.id=x.owner_user_id WHERE x.box_id=$1 ORDER BY x.recorded_at,x.sale_id`,[b.id])).rows;
 }
 function priceGroups(rows){
   const result=new Map();
@@ -708,7 +779,7 @@ function pdfCut(res,b,moves,received,extraRows=[],issuedAt=new Date(),issuer=nul
     for(let i=0;i<items.length;i++){
       const m=items[i],[date,clock]=reportDate(m.recorded_at);
       const amt=money(m.amount)+(m.kind==="BE"?"\n"+m.quantity+" x "+money(m.unit_price):"");
-      const values=[folio(m.kind,m.payment_id||m.sale_id)+"\n"+(m.kind==="PG"?"Abono paquete":"Boletos extra"),date+"\n"+clock,bounded(m.student_name,180)+"\nID: "+m.student_id,bounded(m.campus_name,110)+"\n"+bounded(m.owner_staff_label||m.owner_name,140),bounded(m.method,50)+"\n"+bounded(statusText(m),95)+(m.changed?"\nRevisar":""),amt];
+      const values=[folio(m.kind,m.payment_id||m.sale_id)+"\n"+(m.kind==="PG"?"Abono paquete":"Boletos extra"),date+"\n"+clock,bounded(m.student_name,180)+"\nID: "+m.student_id,bounded(m.campus_name,110)+"\n"+bounded(paymentResponsibility(m).name,140),bounded(m.method,50)+"\n"+bounded(statusText(m),95)+(m.changed?"\nRevisar":""),amt];
       doc.font("Helvetica").fontSize(8.2);
       const height=Math.max(34,...values.map((v,j)=>doc.heightOfString(v,{width:columns[j][1]-8,lineGap:1})+10));
       if(doc.y+height>bottom){headingPage(tableTitle,true);tableHeader();}
@@ -1210,14 +1281,22 @@ export function registerCashControl(app,render,requireStudentPortal){
         if(kind==="PG"||kind==="BE"){
           let r=kind==="PG"?await getReceipt(n):await getExtraReceipt(n);
           if(!r && kind==="BE"){
-            r=(await q(`SELECT e.id AS sale_id,e.student_id,s.full_name AS student_name,c.name AS campus_name,e.created_by AS owner_user_id,u.username AS owner_name,e.created_at AS recorded_at,e.total_amount AS amount,e.quantity,e.unit_price,e.itcc_payment_method AS method,CASE WHEN e.payment_status='PAID' THEN 'CONFIRMED' ELSE e.payment_status::text END AS payment_status,FALSE AS tracked, ${currentIdentityColumns} FROM extra_ticket_sales e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN campuses c ON c.id=s.campus_id LEFT JOIN users u ON u.id=e.created_by WHERE e.id=$1`,[n])).rows[0];
+            r=(await q(`SELECT e.id AS sale_id,e.student_id,s.full_name AS student_name,c.name AS campus_name,COALESCE(a.owner_user_id,e.created_by) AS owner_user_id,COALESCE(a.owner_username,u.username) AS owner_name,e.created_at AS recorded_at,e.total_amount AS amount,e.quantity,e.unit_price,e.itcc_payment_method AS method,CASE WHEN e.payment_status='PAID' THEN 'CONFIRMED' ELSE e.payment_status::text END AS payment_status,FALSE AS tracked, ${currentIdentityColumns} FROM extra_ticket_sales e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN campuses c ON c.id=s.campus_id LEFT JOIN itcc_payment_responsibles a ON a.kind='BE' AND a.origin_id=e.id LEFT JOIN users u ON u.id=COALESCE(a.owner_user_id,e.created_by) WHERE e.id=$1`,[n])).rows[0];
           }
           if(r){
             let saved=null;
             if(r.tracked)saved=(await q(kind==="PG"?"SELECT sha256,generated_at FROM itcc_cash_receipt_files WHERE payment_id=$1":"SELECT sha256,generated_at FROM itcc_cash_extra_receipts WHERE sale_id=$1",[n])).rows[0];
             result=detail(kind==="PG"?"Comprobante de abono":"Comprobante de boletos extra",[
-              ["Folio",folio(kind,n)],["Alumno / ID",(r.student_name||"—")+" / "+r.student_id],["Campus",r.campus_name],["Fecha y hora",time(r.recorded_at)],["Responsable al registrar",paymentResponsibility(r).name],["Área",paymentResponsibility(r).department],["Origen de identidad",paymentResponsibility(r).note||"Guardada al cobrar"],["Cuenta / ID",(r.owner_name||"—")+" / "+(r.owner_user_id||"—")],["Importe",money(r.amount)],["Método",r.method],["Estado actual",statusText(r)],...(kind==="BE"?[["Cantidad",r.quantity],["Precio unitario",money(r.unit_price)]]:[]),["Corte",r.tracked?folio("CC",r.box_id):"Histórico sin caja"],["SHA-256 del PDF original",saved?.sha256||"No archivado"]
+              ["Folio",folio(kind,n)],["Alumno / ID",(r.student_name||"—")+" / "+r.student_id],["Campus",r.campus_name],["Fecha y hora",time(r.recorded_at)],["Responsable al registrar",paymentResponsibility(r).name],["Área",paymentResponsibility(r).department],["Origen de identidad",paymentResponsibility(r).source],["Cuenta / ID",(r.owner_name||"—")+" / "+(r.owner_user_id||"—")],["Importe",money(r.amount)],["Método",r.method],["Estado actual",statusText(r)],...(kind==="BE"?[["Cantidad",r.quantity],["Precio unitario",money(r.unit_price)]]:[]),["Corte",r.tracked?folio("CC",r.box_id):"Histórico sin caja"],["SHA-256 del PDF original",saved?.sha256||"No archivado"]
             ],kind==="PG"?"/finance/receipts/"+n+".pdf":r.tracked?"/finance/extra-receipts/"+n+".pdf":"",r.payment_status==="CONFIRMED"?"Descargar comprobante / copia actualizada":"Descargar comprobante marcado no vigente");
+            const responsibility=paymentResponsibility(r);
+            if(!responsibility.identified && (r.owner_user_id||r.retained_user_id)){
+              const accountId=Number(r.retained_user_id||r.owner_user_id);
+              result+='<div class="alert alert-info">Para completar el nombre de la cuenta original, abre <a href="/settings/users/'+accountId+'/edit">Ajustes &gt; Editar usuario</a>. Si la cuenta existe, puedes actualizar el nombre aunque esté inactiva. El cobro conservará su responsable para futuras consultas.</div>';
+            }
+            if(!responsibility.identified && r.retained_username && r.retained_user_id){
+              result+='<div class="card card-body mb-3"><h5>Completar responsable histórico</h5><p class="small">Solo si verificaste documentalmente quién recibió este pago de la cuenta <strong>'+esc(r.retained_username)+'</strong>. No cambia el importe, el folio ni el PDF original.</p><form method="POST" action="/finance/trace/responsible">'+csrfInput(req)+'<input type="hidden" name="kind" value="'+kind+'"><input type="hidden" name="origin_id" value="'+n+'"><label class="form-label">Nombre profesional completo</label><input class="form-control mb-2" name="staff_label" maxlength="145" required placeholder="Mtro. Nombre Apellidos"><label class="form-label">Área (si no estaba registrada)</label><select class="form-select mb-2" name="department"><option value="">Conservar área registrada</option><option>Coordinación de Finanzas</option><option>Coordinación General de Graduaciones</option></select><label class="form-check mb-2"><input class="form-check-input" type="checkbox" name="confirmed" value="1" required> Confirmo que verifiqué al responsable de este folio.</label><button class="btn btn-primary">Guardar responsable histórico</button></form></div>';
+            }
             if(saved&&r.payment_status==="CONFIRMED")result+='<div class="mb-3"><a class="btn btn-outline-secondary" href="/finance/trace/original/'+kind+'/'+n+'.pdf">Descargar PDF original archivado (sin modificaciones)</a><p class="small text-muted">La copia actualizada tiene código RE y una huella independiente.</p></div>';
             const copies=(await q("SELECT code,actor_name,generated_at FROM itcc_receipt_reissues WHERE kind=$1 AND origin_id=$2 ORDER BY generated_at DESC LIMIT 100",[kind,n])).rows;
             if(copies.length)result+='<h5>Copias registradas</h5>'+copies.map(c=>'<div class="card card-body mb-2"><a href="/finance/trace?code='+encodeURIComponent(c.code)+'">'+esc(c.code)+'</a><small>'+esc(c.actor_name)+' · '+esc(time(c.generated_at))+'</small></div>').join("");
@@ -1238,6 +1317,29 @@ export function registerCashControl(app,render,requireStudentPortal){
       await log({query:q},req.session.user,"TRACE_DOCUMENT","DOCUMENT",null,{code,found:!!result&&!result.includes("No existe un registro")&&!result.includes("Escribe un folio completo")});
     }
     render(req,res,"layout",{title:"Rastreo de comprobantes",active:"trace",body:'<h3>Rastreo de comprobantes</h3><p class="text-muted">Consulta los folios reales registrados por el sistema. Solo Administración General.</p><form class="card card-body mb-3" method="GET" action="/finance/trace"><label class="form-label" for="traceCode">Folio o código de emisión</label><div class="input-group"><input id="traceCode" class="form-control" name="code" maxlength="80" value="'+esc(code)+'" placeholder="PG-00001267 o HE-..." required><button class="btn btn-primary">Rastrear</button></div><p class="form-text mb-0">PG: abonos · BE: extras · HP: historial · HE: emisión de historial · RE: copia de comprobante · CC: corte · RC: recepción.</p></form>'+result});
+  }));
+  // Confirmación individual, únicamente para un cobro antiguo con cuenta original conservada.
+  // No permite sobrescribir un nombre documentado ni modificar el pago.
+  app.post("/finance/trace/responsible",...staff,requireRole("ADMIN"),safe(async(req,res)=>{
+    checkCsrf(req);
+    const u=req.session.user;
+    if(!admin(u))fail(403,"Solo Administración General.");
+    const kind=req.body.kind;
+    if(!["PG","BE"].includes(kind)||req.body.confirmed!=="1")fail(400,"Confirma el folio y su identidad.");
+    const originId=id(req.body.origin_id);
+    const name=typeof req.body.staff_label==="string"?req.body.staff_label.trim().replace(/\s+/gu," "):"";
+    const dept=req.body.department||null;
+    if(!name||name.length>145||/[\p{C}<>]/u.test(name)||![null,"Coordinación de Finanzas","Coordinación General de Graduaciones"].includes(dept))fail(400,"Nombre o área no válidos.");
+    await tx(async c=>{
+      const old=(await c.query("SELECT * FROM itcc_payment_responsibles WHERE kind=$1 AND origin_id=$2 FOR UPDATE",[kind,originId])).rows[0];
+      if(!old||!old.owner_user_id||!old.owner_username||old.staff_label)fail(409,"La identidad ya está registrada o no se conserva una cuenta original verificable.");
+      const known=(await c.query(kind==="PG"?"SELECT owner_staff_label FROM itcc_cash_movements WHERE payment_id=$1":"SELECT owner_staff_label FROM itcc_cash_extra_movements WHERE sale_id=$1",[originId])).rows[0];
+      if(known?.owner_staff_label)fail(409,"Este pago ya tiene un responsable registrado.");
+      const changed=await c.query("UPDATE itcc_payment_responsibles SET staff_label=$1,staff_department=COALESCE(staff_department,$2),identity_source='ADMIN_CONFIRMED' WHERE kind=$3 AND origin_id=$4 AND staff_label IS NULL RETURNING origin_id",[name,dept,kind,originId]);
+      if(!changed.rows.length)fail(409,"La identidad ya fue registrada.");
+      await log(c,u,"CONFIRM_HISTORICAL_PAYMENT_RESPONSIBLE","PAYMENT_RESPONSIBLE",originId,{kind,folio:folio(kind,originId),original_account_id:old.owner_user_id,original_username:old.owner_username,staff_label:name,staff_department:old.staff_department||dept});
+    });
+    res.redirect(303,"/finance/trace?code="+encodeURIComponent(folio(kind,originId)));
   }));
   app.get("/finance/trace/history/:code.pdf",...staff,requireRole("ADMIN"),safe(async(req,res)=>{
     const code=String(req.params.code||"").toUpperCase();
