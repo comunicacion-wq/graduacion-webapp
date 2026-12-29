@@ -10386,17 +10386,18 @@ async function ensureIncludedGraduationTickets(studentId) {
       SELECT
         COUNT(*) FILTER (
           WHERE ticket_type = 'INCLUDED'
+            AND itcc_test_voided_at IS NULL
         )::int AS included_count,
 
         COALESCE(
           MAX(
             CASE
-              WHEN folio ~ '[0-9]{3}$'
-              THEN RIGHT(folio, 3)::int
+              WHEN folio ~ '-[0-9]+$'
+              THEN substring(folio from '-([0-9]+)$')::bigint
               ELSE 0
             END
           ), 0
-        )::int AS last_number
+        )::bigint AS last_number
 
       FROM graduation_tickets
       WHERE student_id = $1
@@ -10414,7 +10415,7 @@ async function ensureIncludedGraduationTickets(studentId) {
       $1,
       CONCAT(
         'ITCC-', $2::int, '-', $1::int, '-',
-        LPAD((last_number + n)::text, 3, '0')
+        LPAD((last_number + n)::text, GREATEST(3, LENGTH((last_number + n)::text)), '0')
       ),
       gen_random_uuid()::text,
       'INCLUDED',
@@ -10434,6 +10435,7 @@ async function ensureIncludedGraduationTickets(studentId) {
     FROM graduation_tickets
     WHERE student_id = $1
       AND ticket_type = 'INCLUDED'
+      AND itcc_test_voided_at IS NULL
   `, [studentId]);
 
   if (Number(result.rows[0]?.total || 0) < 5) {

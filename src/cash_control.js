@@ -1,4 +1,4 @@
-// ITCC - Control de caja v1.3 (2026-12-28). Acta, Excel y anulación controlada de pruebas.
+// ITCC - Control de caja v1.4 (2026-12-29). Acta, Excel y anulación controlada de pruebas.
 // Abonos y ventas de boletos extra en registros separados.
 import crypto from "node:crypto";
 import PDFDocument from "pdfkit";
@@ -112,7 +112,8 @@ export async function prepareCashControl(){
       );
       CREATE INDEX IF NOT EXISTS itcc_cash_movements_box ON itcc_cash_movements(box_id,payment_id);
       ALTER TABLE extra_ticket_sales ADD COLUMN IF NOT EXISTS itcc_request_key TEXT, ADD COLUMN IF NOT EXISTS itcc_payment_method TEXT;
-      ALTER TABLE graduation_tickets ADD COLUMN IF NOT EXISTS itcc_extra_sale_id INTEGER;
+      ALTER TABLE graduation_tickets ADD COLUMN IF NOT EXISTS itcc_extra_sale_id INTEGER,
+        ADD COLUMN IF NOT EXISTS itcc_test_voided_at TIMESTAMPTZ;
       CREATE UNIQUE INDEX IF NOT EXISTS itcc_extra_request_unique ON extra_ticket_sales(itcc_request_key);
       CREATE INDEX IF NOT EXISTS itcc_tickets_sale ON graduation_tickets(itcc_extra_sale_id);
       CREATE TABLE IF NOT EXISTS itcc_cash_extra_movements (
@@ -207,7 +208,7 @@ export async function prepareCashControl(){
     `);
   });
   ready=true;
-  console.log("ITCC v1.3: control de caja, acta PDF, Excel y archivo de pruebas preparados.");
+  console.log("ITCC v1.4: control de caja, reportes y anulación revisada de boletos de prueba preparados.");
 }
 function safe(fn){
   return async (req,res)=>{
@@ -805,11 +806,13 @@ async function testSnapshot(query,ids){
   const studentInfo=(await query(`SELECT s.id,s.full_name,s.package_id,s.billing_active,s.graduation_active,s.graduation_status,
     GREATEST(0,COALESCE(s.contracted_package_price,p.cost,0)-COALESCE(s.discount_amount,0)) AS due,
     (SELECT COALESCE(SUM(amount),0) FROM payments WHERE student_id=s.id AND status='CONFIRMED') AS paid,
-    EXISTS(SELECT 1 FROM graduation_refunds r WHERE r.student_id=s.id) AS has_refund,
-    EXISTS(SELECT 1 FROM graduation_tickets t WHERE t.student_id=s.id AND t.status IN ('AVAILABLE','USED') AND (t.itcc_extra_sale_id IS NULL OR NOT(t.itcc_extra_sale_id=ANY($2::int[])))) AS has_other_tickets
-    FROM students s LEFT JOIN packages p ON p.id=s.package_id WHERE s.id=ANY($1::int[]) ORDER BY s.id`,[students,sales.map(x=>x.sale_id)])).rows;
+    EXISTS(SELECT 1 FROM graduation_refunds r WHERE r.student_id=s.id) AS has_refund
+    FROM students s LEFT JOIN packages p ON p.id=s.package_id WHERE s.id=ANY($1::int[]) ORDER BY s.id`,[students])).rows;
+  const otherTickets=(await query(`SELECT id,student_id,folio,ticket_type,status,used_at,created_at,itcc_extra_sale_id
+    FROM graduation_tickets WHERE student_id=ANY($1::int[]) AND status IN ('AVAILABLE','USED')
+      AND (itcc_extra_sale_id IS NULL OR NOT(itcc_extra_sale_id=ANY($2::int[]))) ORDER BY student_id,id`,[students,sales.map(x=>x.sale_id)])).rows;
   const problems=[];
-  const payIds=[],saleIds=[],ticketIds=[];
+  const payIds=[],saleIds=[],ticketIds=[],includedTestTickets=[];
   const commonChanged=x=>Number(x.source_student)!==Number(x.student_id)||Number(x.source_user)!==Number(x.owner_user_id)||cents(x.source_amount)!==cents(x.amount)||String(x.source_method||"").toLowerCase()!==String(x.method||"").toLowerCase();
   for(const x of pays){
     const f=folio("PG",x.payment_id);
@@ -842,13 +845,23 @@ async function testSnapshot(query,ids){
     if(!s){problems.push("Alumno ID "+sid+": expediente no encontrado.");continue;}
     if(s.has_refund||s.graduation_status==="REFUNDED"){problems.push("Alumno ID "+sid+": registra devolución; no se modifica automáticamente.");continue;}
     const adjustment=pays.filter(x=>Number(x.student_id)===sid&&payIds.includes(x.payment_id)).reduce((a,x)=>a+cents(x.amount),0);
-    // La acreditación de un QR existente no se altera. Si cancelar un pago
-    // haría que un alumno liquidado vuelva a tener adeudo, revisar sus boletos antes.
-    if(adjustment>0&&cents(s.paid)>=cents(s.due)&&cents(s.paid)-adjustment<cents(s.due)&&s.has_other_tickets)
-      problems.push("Alumno ID "+sid+": la anulación reabre un saldo y ya tiene otros boletos emitidos. Requiere revisión individual.");
+    // No se toca un boleto ajeno a las pruebas. Si el pago de prueba fue el que
+    // permitió liquidar, mostrar únicamente incluidos sin uso, emitidos durante
+    // o después de los pagos seleccionados, para aprobación expresa del ADMIN.
+    const other=otherTickets.filter(t=>Number(t.student_id)===sid);
+    if(adjustment>0&&cents(s.paid)>=cents(s.due)&&cents(s.paid)-adjustment<cents(s.due)&&other.length){
+      const selected=pays.filter(x=>Number(x.student_id)===sid&&payIds.includes(x.payment_id));
+      const first=Math.min(...selected.map(x=>new Date(x.recorded_at).getTime()));
+      const eligible=other.every(t=>t.ticket_type==="INCLUDED"&&t.status==="AVAILABLE"&&!t.used_at&&t.itcc_extra_sale_id==null&&t.created_at&&new Date(t.created_at).getTime()>=first&&new Date(t.created_at)<TEST_CUTOFF);
+      if(!eligible){
+        problems.push("Alumno ID "+sid+": la anulación reabre un saldo y tiene otros boletos utilizados, anteriores a los pagos de prueba o no vinculados. Requiere revisión individual.");
+      }else{
+        includedTestTickets.push(...other);
+      }
+    }
   }
   // Firma de los datos revisados: cualquier cambio posterior exige nueva vista previa.
-  const snapshot={boxes,pays,sales,linked,handovers,studentInfo,payIds,saleIds,ticketIds,problems};
+  const snapshot={boxes,pays,sales,linked,handovers,studentInfo,otherTickets,payIds,saleIds,ticketIds,includedTestTickets,problems};
   const signature=crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
   return {...snapshot,signature};
 }
@@ -863,11 +876,15 @@ async function applyTestVoid(req,ids,signature){
     const s=await testSnapshot(query,ids);
     if(s.signature!==signature)fail(409,"Los datos cambiaron desde la vista previa. Vuelve a revisar los cortes.");
     if(s.problems.length)fail(409,"No se efectuó ninguna anulación. Hay movimientos que requieren revisión individual.");
+    if(s.includedTestTickets.length&&req.body.confirm_included!=="1")fail(400,"Confirma expresamente que los boletos incluidos listados son de prueba.");
     const u=req.session.user, reason="Prueba preoperativa ITCC, anulada por administración antes del inicio oficial del 07/01/2027";
     const p=await c.query("UPDATE payments SET status='CANCELED',canceled_by=$1,canceled_at=NOW(),cancel_reason=$2 WHERE id=ANY($3::int[]) AND status='CONFIRMED' RETURNING id",[u.id,reason,s.payIds]);
     if(p.rows.length!==s.payIds.length)fail(409,"Cambió un pago durante la limpieza.");
     const t=await c.query("UPDATE graduation_tickets SET status='CANCELLED',updated_at=NOW() WHERE id=ANY($1::int[]) AND status='AVAILABLE' AND ticket_type='EXTRA' RETURNING id",[s.ticketIds]);
     if(t.rows.length!==s.ticketIds.length)fail(409,"Cambió un boleto durante la limpieza.");
+    const inc=await c.query("UPDATE graduation_tickets SET status='CANCELLED',itcc_test_voided_at=clock_timestamp(),updated_at=NOW() WHERE id=ANY($1::int[]) AND status='AVAILABLE' AND ticket_type='INCLUDED' AND used_at IS NULL AND itcc_test_voided_at IS NULL RETURNING id",[s.includedTestTickets.map(t=>t.id)]);
+    if(inc.rows.length!==s.includedTestTickets.length)fail(409,"Cambió un boleto incluido durante la limpieza.");
+    for(const ticket of s.includedTestTickets)await log(c,u,"VOID_ITCC_TEST_INCLUDED_TICKET","GRADUATION_TICKET",ticket.id,{reason,student_id:ticket.student_id,folio:ticket.folio,previous_status:"AVAILABLE",new_status:"CANCELLED"});
     const e=await c.query("UPDATE extra_ticket_sales SET payment_status='CANCELLED',notes=concat_ws(' | ',NULLIF(notes,''),$1) WHERE id=ANY($2::int[]) AND payment_status='PAID' RETURNING id",[reason,s.saleIds]);
     if(e.rows.length!==s.saleIds.length)fail(409,"Cambió una venta durante la limpieza.");
     for(const x of s.pays.filter(x=>s.payIds.includes(x.payment_id)))
@@ -890,8 +907,11 @@ function testPreview(req,s){
   const header=cols=>'<thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join("")+'</tr></thead>';
   const table=(list,cols)=>list?'<div class="table-responsive"><table class="table table-sm">'+header(cols)+'<tbody>'+list+'</tbody></table></div>':'<p class="text-muted">Sin movimientos de este tipo.</p>';
   const warnings=s.problems.length?'<div class="alert alert-danger"><strong>No se puede aplicar la limpieza:</strong><ul>'+s.problems.map(x=>'<li>'+esc(x)+'</li>').join("")+'</ul>Deselecciona estos cortes y revisa los casos señalados por separado.</div>':'';
-  const submit=!s.problems.length&&testWindowOpen()?'<form method="post" action="/cash/tests/void" class="card card-body mt-3">'+csrfInput(req)+s.boxes.map(b=>'<input type="hidden" name="box" value="'+b.id+'">').join("")+'<input type="hidden" name="signature" value="'+s.signature+'"><div class="alert alert-warning">La operación cancelará únicamente los abonos y las ventas de prueba listados y los boletos extra vinculados. Los folios y evidencias originales quedarán archivados. No genera devoluciones ficticias ni cambia pagos históricos.</div><label class="form-check mb-2"><input type="checkbox" class="form-check-input" name="confirm" value="1" required> Confirmo que todos los cobros de estos cortes son ficticios y que no corresponde entregar ni devolver dinero real.</label><label class="form-label" for="confirmText">Escribe ANULAR PRUEBAS para confirmar</label><input id="confirmText" class="form-control" name="confirm_text" required autocomplete="off" maxlength="30"><button class="btn btn-danger mt-3" type="submit">Anular cortes seleccionados</button></form>':'';
-  return '<a href="/cash?tests=1" class="btn btn-outline-secondary mb-3">Volver a seleccionar</a><h3>Revisión antes de anular pruebas</h3>'+testTable(s.boxes,false)+'<div class="card card-body mb-3"><p><strong>'+s.boxes.length+' corte(s), '+s.pays.length+' abono(s), '+s.sales.length+' venta(s) extra.</strong></p><p>Importe original de los cortes: '+money(s.boxes.reduce((a,b)=>a+cents(b.total),0)/100)+'</p><p>Por cancelar ahora: '+s.payIds.length+' abono(s), '+s.saleIds.length+' venta(s) y '+s.ticketIds.length+' boleto(s) extra.</p><p>Recepciones de prueba conservadas en auditoría: '+s.handovers.length+'</p></div><h5>Abonos de paquetes</h5>'+table(pList,["Corte","Folio","Alumno","Campus","Fecha y hora","Método","Importe","Estado actual"])+'<h5>Ventas de boletos extra</h5>'+table(eList,["Corte","Folio","Alumno","Campus","Fecha y hora","Cantidad/precio","Importe","Estado actual"])+warnings+submit;
+  const incRows=s.includedTestTickets.map(t=>'<tr><td>'+esc(t.student_id)+'</td><td>'+esc(t.folio)+'</td><td>'+esc(time(t.created_at))+'</td><td>'+esc(t.status)+'</td></tr>').join("");
+  const incReview=s.includedTestTickets.length?'<div class="alert alert-warning"><h5>Boletos incluidos que perderán validez</h5><p>La anulación de estos abonos reabre un saldo. Los QR y folios de la tabla se cancelarán permanentemente, pero cuando se liquide realmente el paquete el sistema podrá emitir nuevos boletos. Verifica que cada uno se generó solo como prueba.</p>'+table(incRows,["Alumno ID","Folio","Fecha de emisión","Estado"])+'</div>':'';
+  const incConfirm=s.includedTestTickets.length?'<label class="form-check mb-3"><input type="checkbox" class="form-check-input" name="confirm_included" value="1" required> Confirmo que todos los boletos incluidos de la tabla anterior son de prueba, no se entregaron para un evento real y autorizo invalidar esos folios y QR.</label>':'';
+  const submit=!s.problems.length&&testWindowOpen()?'<form method="post" action="/cash/tests/void" class="card card-body mt-3">'+csrfInput(req)+s.boxes.map(b=>'<input type="hidden" name="box" value="'+b.id+'">').join("")+'<input type="hidden" name="signature" value="'+s.signature+'"><div class="alert alert-warning">La operación cancelará únicamente los abonos y las ventas de prueba listados y los boletos extra vinculados y, si se muestran y autorizan expresamente, los incluidos de prueba. Los folios y evidencias originales quedarán archivados. No genera devoluciones ficticias ni cambia pagos históricos.</div><label class="form-check mb-2"><input type="checkbox" class="form-check-input" name="confirm" value="1" required> Confirmo que todos los cobros de estos cortes son ficticios y que no corresponde entregar ni devolver dinero real.</label>'+incConfirm+'<label class="form-label" for="confirmText">Escribe ANULAR PRUEBAS para confirmar</label><input id="confirmText" class="form-control" name="confirm_text" required autocomplete="off" maxlength="30"><button class="btn btn-danger mt-3" type="submit">Anular cortes seleccionados</button></form>':'';
+  return '<a href="/cash?tests=1" class="btn btn-outline-secondary mb-3">Volver a seleccionar</a><h3>Revisión antes de anular pruebas</h3>'+testTable(s.boxes,false)+'<div class="card card-body mb-3"><p><strong>'+s.boxes.length+' corte(s), '+s.pays.length+' abono(s), '+s.sales.length+' venta(s) extra.</strong></p><p>Importe original de los cortes: '+money(s.boxes.reduce((a,b)=>a+cents(b.total),0)/100)+'</p><p>Por cancelar ahora: '+s.payIds.length+' abono(s), '+s.saleIds.length+' venta(s), '+s.ticketIds.length+' boleto(s) extra y '+s.includedTestTickets.length+' boleto(s) incluido(s) de prueba.</p><p>Recepciones de prueba conservadas en auditoría: '+s.handovers.length+'</p></div><h5>Abonos de paquetes</h5>'+table(pList,["Corte","Folio","Alumno","Campus","Fecha y hora","Método","Importe","Estado actual"])+'<h5>Ventas de boletos extra</h5>'+table(eList,["Corte","Folio","Alumno","Campus","Fecha y hora","Cantidad/precio","Importe","Estado actual"])+incReview+warnings+submit;
 }
 async function testPage(req,res,page){
   if(!admin(req.session.user))fail(403,"Solo el administrador general puede consultar las pruebas.");
@@ -908,6 +928,108 @@ async function testPage(req,res,page){
   const selectable=testWindowOpen()&&candidates.length;
   const status=req.query.done==="1"?'<div class="alert alert-success">Anulación registrada. Los cortes archivados ya no se incluyen en la caja operativa.</div>':'';
   page(req,res,"Cortes de prueba",'<a class="btn btn-outline-secondary mb-3" href="/cash">Volver a cortes</a><h3>Cortes de prueba · inicio oficial 7 de enero de 2027</h3>'+status+'<p>Solo se pueden seleccionar cajas cerradas anteriores al inicio oficial. La anulación deja evidencia permanente. Si hay una caja abierta, ciérrala primero. No necesitas inventar una recepción.</p>'+(selectable?'<form action="/cash" method="get"><input type="hidden" name="tests" value="1"><label class="form-check mb-2"><input type="checkbox" class="form-check-input" onchange="document.querySelectorAll(\'.test-box\').forEach(x=>x.checked=this.checked)"> Seleccionar todos los cortes elegibles</label>'+testTable(candidates,true)+'<button class="btn btn-warning" type="submit">Revisar cortes seleccionados</button></form>':!testWindowOpen()?'<div class="alert alert-info">La posibilidad de anular pruebas finalizó el 7 de enero; aquí solo puedes consultar el archivo.</div>':'<p>No quedan cortes de prueba cerrados elegibles.</p>')+'<div class="card card-body mt-3"><h5>Archivo de cortes anulados</h5>'+(archived.length?testTable(archived,false):'<p class="text-muted">Aún no hay cortes anulados.</p>')+'</div>');
+}
+
+// Simulador administrativo: sus datos viven exclusivamente en la sesión,
+// sin acceso de escritura a las tablas de cobranza, alumnos, QR ni WhatsApp.
+function practiceState(req){
+  const s=req.session.itccCashPractice;
+  return s&&s.owner===Number(req.session.user.id)?s:{owner:Number(req.session.user.id),boxes:[],next:1};
+}
+function practiceTotals(b){
+  const packageTotal=b.moves.filter(m=>m.kind==="PG").reduce((n,m)=>n+m.cents,0);
+  const extraTotal=b.moves.filter(m=>m.kind==="BE").reduce((n,m)=>n+m.cents,0);
+  const byMethod=methods.map(method=>b.moves.filter(m=>m.method===method).reduce((n,m)=>n+m.cents,0));
+  return {packageTotal,extraTotal,total:packageTotal+extraTotal,byMethod};
+}
+function practiceFolio(b){return "PRUEBA-CC-"+String(b.number).padStart(3,"0");}
+function practiceTitle(b){return b.reconciledAt?"CONCILIADA":b.closedAt?"PENDIENTE DE RECEPCIÓN":"ABIERTA";}
+const practiceMoney=n=>money(n/100);
+function practiceAction(req){
+  if(!admin(req.session.user))fail(403,"Solo administración puede usar el simulador.");
+  checkCsrf(req);
+  const s=practiceState(req), b=s.boxes.at(-1), action=req.body.action;
+  if(action==="reset"){
+    if(req.body.confirm!=="LIMPIAR SIMULACION")fail(400,"Escribe LIMPIAR SIMULACION para borrar solamente tus datos simulados.");
+    delete req.session.itccCashPractice;
+    return;
+  }
+  if(action==="open"){
+    if(b&&!b.reconciledAt)fail(409,"Cierra y concilia el corte de prueba anterior antes de abrir otro.");
+    if(s.boxes.length>=20)fail(400,"Límite de 20 cortes simulados. Puedes limpiar la simulación.");
+    const campus=String(req.body.campus||"");
+    if(!["Campus de prueba A","Campus de prueba B","Campus de prueba C"].includes(campus))fail(400,"Selecciona un campus ficticio.");
+    s.boxes.push({number:s.next++,campus,openedAt:new Date().toISOString(),moves:[],closedAt:null,reconciledAt:null});
+  }else{
+    if(!b||String(b.number)!==req.body.box)fail(409,"Abre otra vez el simulador; cambió el corte actual.");
+    if(action==="add"){
+      if(b.closedAt)fail(409,"El corte de prueba está cerrado.");
+      if(b.moves.length>=100)fail(400,"Límite de 100 movimientos simulados por corte.");
+      const kind=req.body.kind, method=req.body.method, student=String(req.body.student||"");
+      if(!["PG","BE"].includes(kind)||!methods.includes(method)||!["01","02","03"].includes(student))fail(400,"Selecciona un concepto, alumno y método válidos.");
+      let qty=1, price=cents(amount(req.body.amount));
+      if(kind==="BE"){qty=id(req.body.quantity);if(qty>50)fail(400,"Máximo 50 boletos simulados por movimiento.");}
+      b.moves.push({n:b.moves.length+1,kind,method,student:"Alumno de prueba "+student,qty,price,cents:price*qty,at:new Date().toISOString()});
+    }else if(action==="close"){
+      if(b.closedAt)fail(409,"Este corte de prueba ya está cerrado.");
+      b.closedAt=new Date().toISOString();
+    }else if(action==="receive"){
+      if(!b.closedAt||b.reconciledAt)fail(409,"El corte debe estar cerrado y pendiente.");
+      const received=labels.map(k=>cents(amount(req.body[k],true))), t=practiceTotals(b);
+      if(received.some((n,i)=>n!==t.byMethod[i]))fail(400,"El importe simulado no coincide con lo cobrado. Regresa y verifica los tres métodos.");
+      b.received=received;b.reconciledAt=new Date().toISOString();
+    }else fail(400,"Operación de simulación no válida.");
+  }
+  req.session.itccCashPractice=s;
+}
+async function practicePage(req,res,page){
+  if(!admin(req.session.user))fail(403,"Solo administración puede usar el simulador.");
+  const s=practiceState(req), b=s.boxes.at(-1);
+  if(req.query.pdf!==undefined){
+    const selected=s.boxes.find(x=>String(x.number)===String(req.query.pdf));
+    if(!selected)fail(404,"Corte de prueba no encontrado.");
+    const t=practiceTotals(selected);
+    if(req.query.receipt!==undefined){
+      const m=selected.moves.find(x=>String(x.n)===String(req.query.receipt));
+      if(!m)fail(404,"Comprobante de prueba no encontrado.");
+      const receipt="PRUEBA-"+m.kind+"-"+selected.number+"-"+m.n;
+      return pdf(res,receipt,doc=>{
+        heading(doc,"COMPROBANTE SIMULADO - SIN VALIDEZ",receipt);
+        line(doc,"Advertencia","No acredita pagos ni recepción de dinero real.");
+        line(doc,"Alumno ficticio",m.student);line(doc,"Campus ficticio",selected.campus);line(doc,"Fecha y hora",time(m.at));line(doc,"Concepto",m.kind==="PG"?"Abono a paquete":"Boletos extra");
+        if(m.kind==="BE"){line(doc,"Cantidad",m.qty);line(doc,"Precio unitario",practiceMoney(m.price));}
+        line(doc,"Método",m.method);line(doc,"Importe de prueba",practiceMoney(m.cents));
+      });
+    }
+    return pdf(res,practiceFolio(selected),doc=>{
+      heading(doc,"SIMULACIÓN - SIN VALIDEZ",practiceFolio(selected));
+      line(doc,"Advertencia","No acredita pagos ni recepción de dinero real.");
+      line(doc,"Campus ficticio",selected.campus);line(doc,"Administrador",req.session.user.username);
+      line(doc,"Apertura",time(selected.openedAt));line(doc,"Cierre",time(selected.closedAt));line(doc,"Estado",practiceTitle(selected));
+      line(doc,"Paquetes",practiceMoney(t.packageTotal));line(doc,"Boletos extra",practiceMoney(t.extraTotal));line(doc,"Total de prueba",practiceMoney(t.total));
+      methods.forEach((m,i)=>line(doc,m,practiceMoney(t.byMethod[i])));
+      doc.moveDown().font("Helvetica-Bold").fontSize(12).text("Detalle de movimientos simulados");
+      selected.moves.forEach(m=>{if(doc.y>doc.page.height-100){doc.addPage();doc.font("Helvetica-Bold").fontSize(14).text("SIMULACIÓN - SIN VALIDEZ");}doc.font("Helvetica").fontSize(10).text("PRUEBA-"+m.kind+"-"+selected.number+"-"+m.n+" | "+m.student+" | "+time(m.at)+" | "+m.method+" | "+practiceMoney(m.cents));});
+    });
+  }
+  const form=(action,html)=>'<form method="post" action="/cash/practice" class="card card-body mb-3">'+csrfInput(req)+'<input type="hidden" name="action" value="'+action+'">'+(b?'<input type="hidden" name="box" value="'+b.number+'">':'')+html+'</form>';
+  const select=(name,items)=>'<select class="form-select" name="'+name+'">'+items.map(([v,n])=>'<option value="'+esc(v)+'">'+esc(n)+'</option>').join("")+'</select>';
+  const input=(name,value="0")=>'<input class="form-control" name="'+name+'" type="number" min="0" max="99999999" step="0.01" value="'+value+'" required>';
+  let controls="";
+  if(!b||b.reconciledAt){
+    controls=form("open",'<h5>Abrir caja simulada</h5><label>Campus ficticio</label>'+select("campus",["A","B","C"].map(x=>["Campus de prueba "+x,"Campus de prueba "+x]))+'<button class="btn btn-primary mt-3">Abrir caja de prueba</button>');
+  }else if(!b.closedAt){
+    const common='<label>Alumno ficticio</label>'+select("student",["01","02","03"].map(x=>[x,"Alumno de prueba "+x]))+'<label class="mt-2">Método</label>'+select("method",methods.map(x=>[x,x]));
+    controls='<div class="row"><div class="col-md-6">'+form("add",'<h5>Registrar abono de prueba</h5><input type="hidden" name="kind" value="PG">'+common+'<label class="mt-2">Importe</label>'+input("amount","100")+'<button class="btn btn-primary mt-3">Simular abono</button>')+'</div><div class="col-md-6">'+form("add",'<h5>Registrar boletos extra de prueba</h5><input type="hidden" name="kind" value="BE">'+common+'<label class="mt-2">Cantidad</label><input class="form-control" type="number" min="1" max="50" name="quantity" value="1" required><label class="mt-2">Precio por boleto</label>'+input("amount","200")+'<button class="btn btn-primary mt-3">Simular venta extra</button>')+'</div></div>'+form("close",'<button class="btn btn-warning">Cerrar corte de prueba</button>');
+  }else{
+    controls=form("receive",'<h5>Conciliar corte de prueba</h5><p>Introduce las cantidades simuladas para practicar la comparación.</p>'+labels.map((k,i)=>'<label class="mt-2">'+methods[i]+' esperado: '+practiceMoney(practiceTotals(b).byMethod[i])+'</label>'+input(k)).join("")+'<button class="btn btn-success mt-3">Confirmar recepción simulada</button>');
+  }
+  const totals=b?practiceTotals(b):{packageTotal:0,extraTotal:0,total:0,byMethod:[0,0,0]};
+  const current=b?'<p>'+practiceFolio(b)+' · '+esc(b.campus)+' · '+practiceTitle(b)+'</p><p>Paquetes: <strong>'+practiceMoney(totals.packageTotal)+'</strong> · Extras: <strong>'+practiceMoney(totals.extraTotal)+'</strong> · Total: <strong>'+practiceMoney(totals.total)+'</strong></p><p>Efectivo: '+practiceMoney(totals.byMethod[0])+' · Transferencia: '+practiceMoney(totals.byMethod[1])+' · Tarjeta: '+practiceMoney(totals.byMethod[2])+'</p>':'<p>No hay caja de prueba abierta.</p>';
+  const moveRows=b?b.moves.map(m=>'<tr><td>'+esc(time(m.at))+'</td><td>'+esc(m.student)+'</td><td>'+ (m.kind==="PG"?"Abono":"Extra ("+m.qty+" × "+practiceMoney(m.price)+")")+'</td><td>'+esc(m.method)+'</td><td>'+practiceMoney(m.cents)+'</td><td><a href="/cash?practice=1&amp;pdf='+b.number+'&amp;receipt='+m.n+'">PDF de prueba</a></td></tr>').join(""):"";
+  const detail=moveRows?'<div class="card card-body mb-3"><h5>Movimientos del corte simulado</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Fecha</th><th>Alumno ficticio</th><th>Concepto</th><th>Método</th><th>Importe</th><th>Comprobante</th></tr></thead><tbody>'+moveRows+'</tbody></table></div></div>':'';
+  const history=s.boxes.map(x=>'<tr><td>'+practiceFolio(x)+'</td><td>'+esc(x.campus)+'</td><td>'+esc(time(x.openedAt))+'</td><td>'+practiceMoney(practiceTotals(x).total)+'</td><td>'+practiceTitle(x)+'</td><td><a href="/cash?practice=1&amp;pdf='+x.number+'">Descargar PDF de prueba</a></td></tr>').join("");
+  page(req,res,"Modo de prueba · Cortes de caja",'<div class="alert alert-warning border-warning"><h3>MODO DE PRUEBA — SOLO ADMINISTRACIÓN</h3><p>Este simulador utiliza alumnos y campus ficticios. No registra abonos reales, no modifica saldos, no genera QR válidos, no envía WhatsApp y no se incluye en tus reportes oficiales. Solo conserva datos temporales en tu sesión. Sirve para practicar el flujo, no para comprobar las integraciones de producción.</p><a class="btn btn-outline-dark" href="/cash">Salir y volver a la caja real</a></div><div class="card card-body mb-3"><h5>Caja simulada</h5>'+current+'</div>'+controls+detail+'<div class="card card-body mb-3"><h5>Historial de cortes simulados</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Folio de prueba</th><th>Campus</th><th>Apertura</th><th>Total</th><th>Estado</th><th>Acta de prueba</th></tr></thead><tbody>'+history+'</tbody></table></div></div>'+form("reset",'<h5>Limpiar solo la simulación</h5><label>Escribe LIMPIAR SIMULACION</label><input class="form-control" name="confirm" autocomplete="off" required><button class="btn btn-outline-danger mt-3">Eliminar datos simulados</button>'));
 }
 
 function shareForm(req,r,kind){
@@ -1050,6 +1172,7 @@ export function registerCashControl(app,render,requireStudentPortal){
     await receiptPDF(res,r);
   }));
   app.get("/cash",...staff,cashHandler(async(req,res)=>{
+    if(req.query.practice==="1")return practicePage(req,res,page);
     if(req.query.tests==="1")return testPage(req,res,page);
     if(req.query.report==="1")return campusReportPage(req,res,page);
     const u=req.session.user;
@@ -1065,7 +1188,11 @@ export function registerCashControl(app,render,requireStudentPortal){
     const pending=rows.filter(b=>b.closed_at&&!reconciled(b));
     const cashDue=pending.reduce((sum,b)=>sum+cents(b.efectivo)-cents(b.received_efectivo),0)/100;
     const list=rows.map(b=>'<tr><td>'+folio("CC",b.id)+'</td><td>'+esc(b.owner_name)+'</td><td>'+esc(b.campus_name)+'</td><td>'+esc(time(b.opened_at))+'</td><td>'+esc(time(b.closed_at))+'</td><td>'+b.n+'</td><td>'+money(b.package_total)+'</td><td>'+money(b.extra_total)+'</td><td>'+money(b.total)+'</td><td>'+badge(b)+(b.alerts?' <span class="badge bg-danger">Revisar</span>':'')+'</td><td><a class="btn btn-sm btn-outline-primary" href="/cash/'+b.id+'">Ver</a></td></tr>').join("");
-    page(req,res,admin(u)?"Cortes de caja":"Mi caja",'<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2"><h3 class="mb-0">'+(admin(u)?"Cortes de caja":"Mi caja")+'</h3><div class="d-flex gap-2 flex-wrap">'+(admin(u)?'<a class="btn btn-outline-danger" href="/cash?tests=1">'+(testWindowOpen()?"Limpiar cortes de prueba":"Archivo de pruebas")+'</a>':"")+'<a class="btn btn-success" href="/cash?report=1">Concentrado Excel por campus</a><a class="btn btn-primary" href="/cash/open">Abrir caja</a><a class="btn btn-outline-primary" href="/finance/collect">Registrar abono</a></div></div>'+filterForm+'<div class="row g-3 mb-3"><div class="col-md-4"><div class="card card-body"><small>Cajas abiertas</small><h3>'+open.length+'</h3><strong>'+money(open.reduce((s,b)=>s+Number(b.total),0))+'</strong></div></div><div class="col-md-4"><div class="card card-body"><small>Cortes pendientes o parciales</small><h3>'+pending.length+'</h3></div></div><div class="col-md-4"><div class="card card-body"><small>Efectivo pendiente de recepción (cortes cerrados)</small><h3>'+money(cashDue)+'</h3></div></div></div><p class="text-muted">Incluye abonos y boletos extra registrados en esta caja desde la activación de cada registro. Las ventas históricas no se recontabilizan. Transferencias y tarjetas se verifican por separado; no representan efectivo a entregar.</p><div class="card card-body"><div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Folio</th><th>Usuario</th><th>Campus</th><th>Apertura</th><th>Cierre</th><th>Movimientos</th><th>Paquetes</th><th>Extras</th><th>Total</th><th>Estado</th><th></th></tr></thead><tbody>'+ (list||'<tr><td colspan="11">No hay movimientos nuevos. Abre caja antes del primer abono.</td></tr>')+'</tbody></table></div></div>');
+    page(req,res,admin(u)?"Cortes de caja":"Mi caja",'<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2"><h3 class="mb-0">'+(admin(u)?"Cortes de caja":"Mi caja")+'</h3><div class="d-flex gap-2 flex-wrap">'+(admin(u)?'<a class="btn btn-outline-warning" href="/cash?practice=1">Modo de prueba</a><a class="btn btn-outline-danger" href="/cash?tests=1">'+(testWindowOpen()?"Limpiar cortes de prueba":"Archivo de pruebas")+'</a>':"")+'<a class="btn btn-success" href="/cash?report=1">Concentrado Excel por campus</a><a class="btn btn-primary" href="/cash/open">Abrir caja</a><a class="btn btn-outline-primary" href="/finance/collect">Registrar abono</a></div></div>'+filterForm+'<div class="row g-3 mb-3"><div class="col-md-4"><div class="card card-body"><small>Cajas abiertas</small><h3>'+open.length+'</h3><strong>'+money(open.reduce((s,b)=>s+Number(b.total),0))+'</strong></div></div><div class="col-md-4"><div class="card card-body"><small>Cortes pendientes o parciales</small><h3>'+pending.length+'</h3></div></div><div class="col-md-4"><div class="card card-body"><small>Efectivo pendiente de recepción (cortes cerrados)</small><h3>'+money(cashDue)+'</h3></div></div></div><p class="text-muted">Incluye abonos y boletos extra registrados en esta caja desde la activación de cada registro. Las ventas históricas no se recontabilizan. Transferencias y tarjetas se verifican por separado; no representan efectivo a entregar.</p><div class="card card-body"><div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Folio</th><th>Usuario</th><th>Campus</th><th>Apertura</th><th>Cierre</th><th>Movimientos</th><th>Paquetes</th><th>Extras</th><th>Total</th><th>Estado</th><th></th></tr></thead><tbody>'+ (list||'<tr><td colspan="11">No hay movimientos nuevos. Abre caja antes del primer abono.</td></tr>')+'</tbody></table></div></div>');
+  }));
+  app.post("/cash/practice",...staff,requireRole("ADMIN"),cashHandler(async(req,res)=>{
+    practiceAction(req);
+    res.redirect(303,"/cash?practice=1");
   }));
   app.post("/cash/tests/void",...staff,requireRole("ADMIN"),cashHandler(async(req,res)=>{
     checkCsrf(req);
