@@ -1,5 +1,25 @@
-<h3>Dashboard</h3>
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+  <h3 class="mb-0">Dashboard</h3>
+  <% if (!dashboardNeedsPeriod && canExportDashboard) {
+    const excelParams = new URLSearchParams({
+      dashboard_filter: "1",
+      campus_id: String(filters.campus_id || ""),
+      year_id: String(filters.year_id || ""),
+      period_id: String(filters.period_id || ""),
+      status: String(filters.status || "")
+    });
+  %>
+    <a href="/dashboard.xlsx?<%= excelParams.toString() %>" class="btn btn-success">
+      Descargar Excel
+    </a>
+  <% } %>
+</div>
+<div class="mb-3 d-flex align-items-center flex-wrap gap-2">
+  <span class="badge bg-primary">Cuatrimestre vigente</span>
+  <strong><%= currentTerm.label %></strong>
+</div>
 <form class="row g-2 mb-3" method="get" action="/">
+  <input type="hidden" name="dashboard_filter" value="1">
   <div class="col-12 col-md-2">
     <label class="form-label">Año</label>
     <select class="form-select" name="year_id">
@@ -38,9 +58,16 @@
   </div>
   <div class="col-12 col-md-3 d-flex align-items-end gap-2">
     <button class="btn btn-secondary flex-grow-1">Filtrar</button>
-    <a class="btn btn-outline-secondary" href="/">Limpiar</a>
+    <a class="btn btn-outline-secondary" href="/">Periodo vigente</a>
   </div>
 </form>
+<% if (dashboardNeedsPeriod) { %>
+  <div class="alert alert-warning">
+    No se encontró un año y periodo activos que correspondan a <strong><%= currentTerm.label %></strong>.
+    Selecciona año y periodo en los filtros para consultar tus datos. La administración puede revisar los catálogos
+    de Años y Periodos en Ajustes.
+  </div>
+<% } else { %>
 <%
 const statusLabel = dashboardStatus === "ACTIVE" ? "Activos" :
   dashboardStatus === "GRADUATED" ? "Egresados" : "Todos los estatus";
@@ -55,9 +82,9 @@ const historyUrl = (status, periodId = filters.period_id, yearId = filters.year_
 <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
   <span class="badge bg-primary"><%= statusLabel %></span>
   <span class="text-muted small">
-    <%= !filters.status ? (dashboardStatus === "ACTIVE"
-      ? "Vista vigente. Selecciona un año o periodo para incluir el historial."
-      : "Consulta histórica del periodo o año seleccionado.") : "Estatus seleccionado manualmente." %>
+    <%= isCurrentTerm ? "Mostrando el periodo vigente." : "Consulta histórica o general, según los filtros seleccionados." %>
+    <%= filters.status ? "Estatus seleccionado manualmente." : (isCurrentTerm
+      ? "En Automático se muestran alumnos activos." : "En Automático se incluyen activos y egresados.") %>
   </span>
 </div>
 <div class="card dash-card mb-3">
@@ -1248,3 +1275,5 @@ const ticketCards = [
 </div>
 
 <% } %>
+
+<% } // Fin de la vista con periodo consultable %>

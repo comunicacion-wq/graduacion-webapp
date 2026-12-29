@@ -268,6 +268,37 @@ async function academicHistoryCatalogs(user) {
   return { campuses: campuses.rows, periods: periods.rows, years: years.rows };
 }
 
+// Cuatrimestre de calendario local. No altera altas, cobros ni catálogos.
+function resolveDashboardTerm(cats, now = new Date()) {
+  const dateParts = new Intl.DateTimeFormat("es-MX", {
+    timeZone: "America/Matamoros", year: "numeric", month: "numeric"
+  }).formatToParts(now);
+  const localYear = Number(dateParts.find(part => part.type === "year").value);
+  const localMonth = Number(dateParts.find(part => part.type === "month").value);
+  const terms = [
+    { label: "Enero-Abril", words: ["eneroabril"] },
+    { label: "Mayo-Agosto", words: ["mayoagosto"] },
+    { label: "Septiembre-Diciembre", words: ["septiembrediciembre", "setiembrediciembre"] }
+  ];
+  const expected = terms[Math.floor((localMonth - 1) / 4)];
+  const normalize = name => String(name || "").normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/\b(?:a|al|de)\b/g, "")
+    .replace(/[^a-z]/g, "");
+  const periodMatches = cats.periods.filter(p => p.active === true &&
+    expected.words.includes(normalize(p.name)));
+  const yearMatches = cats.years.filter(y => y.active === true &&
+    Number(y.year) === localYear);
+  const period = periodMatches.length === 1 ? periodMatches[0] : null;
+  const year = yearMatches.length === 1 ? yearMatches[0] : null;
+  return {
+    period_id: period ? String(period.id) : "",
+    year_id: year ? String(year.id) : "",
+    label: expected.label + " " + localYear,
+    available: Boolean(period && year)
+  };
+}
+
 // helper: apply filters to students query and compute balances inline
 function studentQueryWhere(filters, user) {
   const w = [];
@@ -491,7 +522,180 @@ app.get("/logout", requireAuth, async (req,res) => {
 // DASHBOARD GENERAL DE GRADUACIONES
 // ==========================================
 
-app.get("/", requireAuth,
+// Exportación de los mismos indicadores consultados por el Dashboard.
+async function writeDashboardExcel(req, res, data) {
+  const { campuses, years, periods, filters, dashboardStatus, currentTerm,
+    historyCounts, metrics, campusMetrics, financial, ticketMetrics, periodMetrics } = data;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "Graduación ITCC";
+  workbook.created = new Date();
+  const number = v => Number(v || 0);
+  const pct = (a, b) => number(b) > 0 ? Number((number(a) / number(b) * 100).toFixed(1)) / 100 : 0;
+  const amount = v => v == null ? "No disponible" : number(v);
+  const currency = '$#,##0.00;[Red]($#,##0.00)';
+  const integer = '#,##0';
+  const percent = '0.0%';
+  const dateLabel = new Intl.DateTimeFormat("es-MX", {
+    timeZone: "America/Matamoros", dateStyle: "short", timeStyle: "medium"
+  }).format(workbook.created);
+  const statusLabel = { ACTIVE: "Activos", GRADUATED: "Egresados", ALL: "Todos" }[dashboardStatus];
+  const label = (list, id, key, fallback) => id
+    ? String(list.find(item => String(item.id) === String(id))?.[key] ?? "ID " + id)
+    : fallback;
+
+  // Las filas se conservan como números, excepto conceptos, nombres y avisos.
+  // Cada hoja permite ordenar/filtrar y mantiene visible la fila de encabezados.
+  function table(name, headers, rows, widths, formats = {}) {
+    const sheet = workbook.addWorksheet(name);
+    sheet.columns = headers.map((header, i) => ({ header, width: widths[i] || 18 }));
+    for (const row of rows) sheet.addRow(row);
+    sheet.views = [{ state: "frozen", ySplit: 1 }];
+    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, sheet.rowCount), column: headers.length } };
+    const first = sheet.getRow(1);
+    first.height = 32;
+    first.font = { bold: true, color: { argb: "FFFFFFFF" } };
+    first.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF482080" } };
+    first.alignment = { vertical: "middle", wrapText: true };
+    for (const [col, format] of Object.entries(formats)) {
+      sheet.getColumn(Number(col)).numFmt = format;
+    }
+    return sheet;
+  }
+
+  const queryRows = [
+    ["Fecha de descarga (hora local)", dateLabel],
+    ["Campus", label(campuses, filters.campus_id, "name", req.session.user.role === "ADMIN" ? "Todos" : "Campus autorizados")],
+    ["Año", label(years, filters.year_id, "year", "Todos")],
+    ["Cuatrimestre", label(periods, filters.period_id, "name", "Todos")],
+    ["Estatus de alumnos y cobranza", statusLabel],
+    ["Cuatrimestre vigente del calendario", currentTerm.label],
+    ["Historial académico", "Cuenta activos y egresados sin aplicar el filtro de estatus."],
+    ["Comparativa por cuatrimestre", "Compara todos los periodos del año y campus seleccionados. En Automático incluye activos y egresados."],
+    ["Finanzas y boletos", "Mismo alcance del Dashboard: campus, periodo y año; incluye todos los estatus. Gastos y saldo operativo solo disponibles para todos los campus."],
+    ["Moneda", "MXN"],
+    ["Alcance", "Indicadores agregados del Dashboard, no un listado de movimientos individuales ni un corte de caja."]
+  ];
+  const querySheet = table("Consulta", ["Filtro / referencia", "Valor"], queryRows, [48, 90]);
+  querySheet.getColumn(2).alignment = { vertical: "middle", wrapText: true };
+  querySheet.getRows(2, queryRows.length).forEach(row => { row.height = 34; });
+  const summaryRows = [
+    ["Historial académico", "Alumnos activos", number(historyCounts.active), "Alumnos"],
+    ["Historial académico", "Alumnos egresados", number(historyCounts.graduated), "Alumnos"],
+    ["Alumnos", "Registrados (estatus seleccionado)", number(metrics.total_students), "Alumnos"],
+    ["Alumnos", "En cobranza", number(metrics.billing_students), "Alumnos"],
+    ["Alumnos", "Fuera de cobranza", Math.max(0, number(metrics.total_students) - number(metrics.billing_students)), "Alumnos"],
+    ["Alumnos", "Liquidados", number(metrics.paid), "Alumnos"],
+    ["Alumnos", "Con adeudo", number(metrics.arrears), "Alumnos"],
+    ["Cobranza", "Porcentaje en cobranza", pct(metrics.billing_students, metrics.total_students), "Porcentaje"],
+    ["Cobranza", "Porcentaje liquidados", pct(metrics.paid, metrics.billing_students), "Porcentaje"],
+    ["Cobranza", "Porcentaje con adeudo", pct(metrics.arrears, metrics.billing_students), "Porcentaje"],
+    ["Recaudación", "Total contratado", number(metrics.total_contracted), "MXN"],
+    ["Recaudación", "Total abonado", number(metrics.total_collected), "MXN"],
+    ["Recaudación", "Total aplicado al paquete", number(metrics.total_applied), "MXN"],
+    ["Recaudación", "Saldo por cobrar", number(metrics.total_balance), "MXN"],
+    ["Recaudación", "Avance de recaudación", pct(metrics.total_applied, metrics.total_contracted), "Porcentaje"]
+  ];
+  const summary = table("Resumen", ["Sección", "Indicador", "Valor", "Unidad"], summaryRows, [26, 44, 22, 18]);
+  function formatValues(sheet, rows, unitIndex, valueIndex) {
+    rows.forEach((row, i) => {
+      const unit = row[unitIndex];
+      sheet.getRow(i + 2).getCell(valueIndex + 1).numFmt =
+        unit === "MXN" ? currency : unit === "Porcentaje" ? percent : integer;
+    });
+  }
+  formatValues(summary, summaryRows, 3, 2);
+
+  // Incluye los planteles con cero registros que aparecen en el Dashboard.
+  const campusRows = campusMetrics.slice();
+  campuses.forEach(c => {
+    if ((!filters.campus_id || String(c.id) === String(filters.campus_id)) &&
+        !campusRows.some(row => String(row.campus_id) === String(c.id))) {
+      campusRows.push({ campus_id: c.id, campus_name: c.name });
+    }
+  });
+  campusRows.sort((a, b) => number(b.total_students) - number(a.total_students) ||
+    String(a.campus_name).localeCompare(String(b.campus_name), "es"));
+  table("Cobranza por campus",
+    ["Campus", "Alumnos", "% del total", "En cobranza", "% en cobranza", "Liquidados", "% liquidados",
+      "Con adeudo", "% con adeudo", "Contratado", "Recaudado", "Aplicado", "Saldo pendiente", "% recaudación"],
+    campusRows.map(c => [
+      c.campus_name || "Sin campus asignado",
+      number(c.total_students), pct(c.total_students, metrics.total_students),
+      number(c.billing_students), pct(c.billing_students, c.total_students),
+      number(c.paid), pct(c.paid, c.billing_students),
+      number(c.arrears), pct(c.arrears, c.billing_students),
+      number(c.total_contracted), number(c.total_collected), number(c.total_applied),
+      number(c.total_balance), pct(c.total_applied, c.total_contracted)
+    ]), [34, 14, 14, 16, 16, 14, 16, 14, 16, 19, 19, 19, 19, 19],
+    { 2: integer, 3: percent, 4: integer, 5: percent, 6: integer, 7: percent, 8: integer,
+      9: percent, 10: currency, 11: currency, 12: currency, 13: currency, 14: percent });
+
+  if (financial) {
+    const financialRows = [
+      ["Ingresos por paquetes", amount(financial.package_income), "MXN"],
+      ["Boletos adicionales", amount(financial.extra_income), "MXN"],
+      ["Gastos y egresos", amount(financial.expenses), "MXN"],
+      ["Devoluciones", amount(financial.refunds), "MXN"],
+      ["Ingresos totales", amount(financial.gross_income), "MXN"],
+      ["Ingresos netos", amount(financial.net_income), "MXN"],
+      ["Saldo operativo", amount(financial.operating_balance), "MXN"],
+      ["Gastos / ingresos netos", financial.expenses == null ? "No disponible" :
+        number(financial.net_income) > 0 ? pct(financial.expenses, financial.net_income) : "Sin base de cálculo", "Porcentaje"],
+      ["Saldo operativo / ingresos netos", financial.operating_balance == null ? "No disponible" :
+        number(financial.net_income) > 0 ? pct(financial.operating_balance, financial.net_income) : "Sin base de cálculo", "Porcentaje"]
+    ];
+    const fin = table("Finanzas", ["Indicador", "Valor", "Unidad"], financialRows, [45, 25, 18]);
+    formatValues(fin, financialRows, 2, 1);
+  }
+  if (ticketMetrics) {
+    const t = ticketMetrics;
+    const ticketRows = [
+      ["Boletos generados", number(t.total), "Boletos"],
+      ["Disponibles", number(t.available), "Boletos"],
+      ["Acreditados", number(t.used), "Boletos"],
+      ["Cancelados", number(t.cancelled), "Boletos"],
+      ["Incluidos generados", number(t.included), "Boletos"],
+      ["Extra generados", number(t.extra), "Boletos"],
+      ["Alumnos con boletos", number(t.students_with_tickets), "Alumnos"],
+      ["Avance de acreditación", pct(t.used, number(t.available) + number(t.used)), "Porcentaje"]
+    ];
+    const tickets = table("Boletos", ["Indicador", "Valor", "Unidad"], ticketRows, [40, 22, 18]);
+    formatValues(tickets, ticketRows, 2, 1);
+  }
+  table("Cuatrimestres",
+    ["Año", "Periodo", "Alumnos", "Activos", "Egresados", "En cobranza",
+      "Liquidados", "% liquidados", "Con adeudo", "% con adeudo", "Saldo pendiente"],
+    periodMetrics.map(p => [number(p.year_name), p.period_name, number(p.total_students),
+      number(p.active_students), number(p.graduated_students), number(p.billing_students),
+      number(p.paid), pct(p.paid, p.billing_students), number(p.arrears),
+      pct(p.arrears, p.billing_students), number(p.total_balance)]),
+    [12, 28, 14, 14, 14, 16, 14, 16, 14, 16, 20],
+    { 3: integer, 4: integer, 5: integer, 6: integer, 7: integer, 8: percent,
+      9: integer, 10: percent, 11: currency });
+
+  const alerts = [];
+  if (number(metrics.total_students) > number(metrics.billing_students)) {
+    alerts.push(["Alumnos fuera de cobranza", number(metrics.total_students) - number(metrics.billing_students), "", "Revisar expedientes y paquetes."]);
+  }
+  if (number(metrics.arrears) > 0) {
+    alerts.push(["Alumnos con adeudo", number(metrics.arrears), number(metrics.total_balance), "Saldo pendiente."]);
+  }
+  if (ticketMetrics && number(ticketMetrics.available) > 0) {
+    alerts.push(["Boletos disponibles", number(ticketMetrics.available), "", "Pendientes de acreditación."]);
+  }
+  if (!alerts.length) alerts.push(["Sin pendientes detectados", 0, "", ""]);
+  table("Alertas", ["Alerta", "Cantidad", "Saldo (MXN)", "Observación"], alerts,
+    [35, 16, 20, 46], { 2: integer, 3: currency });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const fileName = "Dashboard_ITCC_" + dayjs().format("YYYY-MM-DD_HHmm") + ".xlsx";
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", 'attachment; filename="' + fileName + '"');
+  return res.send(Buffer.from(buffer));
+}
+
+app.get(["/", "/dashboard.xlsx"], requireAuth,
   requireRole("ADMIN", "CAJERO"),
   requirePermission("view_dashboard"),
   requirePermission("view_financial_indicators"),
@@ -509,11 +713,42 @@ app.get("/", requireAuth,
       };
 
       const user = req.session.user;
+      const exportExcel = req.path.toLowerCase().replace(/\/$/, "") === "/dashboard.xlsx";
+      const canExportDashboard = hasPermission(user, "export_reports_excel");
+      if (exportExcel && !canExportDashboard) {
+        return res.status(403).send("No tienes autorización para descargar este reporte.");
+      }
       const cats = await academicHistoryCatalogs(user);
-      // Automático: operación vigente sin periodo/año; consulta completa
-      // al seleccionar un periodo o año. No modifica ningún estatus.
-      const dashboardStatus = filters.status ||
-        (filters.period_id || filters.year_id ? "ALL" : "ACTIVE");
+      const currentTerm = resolveDashboardTerm(cats);
+      // Una visita sin filtros académicos abre el cuatrimestre vigente.
+      // Un envío explícito permite elegir otro periodo o "Todos" sin
+      // que el periodo vigente se imponga nuevamente.
+      const explicitAcademicFilter = req.query.dashboard_filter === "1" ||
+        Object.prototype.hasOwnProperty.call(req.query, "period_id") ||
+        Object.prototype.hasOwnProperty.call(req.query, "year_id");
+      if (!explicitAcademicFilter && currentTerm.available) {
+        filters.period_id = currentTerm.period_id;
+        filters.year_id = currentTerm.year_id;
+      }
+      if (!explicitAcademicFilter && !currentTerm.available) {
+        if (exportExcel) {
+          return res.status(400).send("Selecciona un año y periodo en el Dashboard antes de descargar.");
+        }
+        // Si falta el catálogo vigente, no sumar otros periodos como si
+        // fueran el vigente. El usuario puede seleccionar filtros manuales.
+        const body = await new Promise((resolve, reject) => {
+          res.render("dashboard", {
+            ...cats, filters, currentTerm, dashboardNeedsPeriod: true, canExportDashboard
+          }, (err, html) => err ? reject(err) : resolve(html));
+        });
+        return render(req, res, "layout", {
+          title: "Dashboard", active: "dashboard", body
+        });
+      }
+      const isCurrentTerm = currentTerm.available &&
+        String(filters.period_id) === currentTerm.period_id &&
+        String(filters.year_id) === currentTerm.year_id;
+      const dashboardStatus = filters.status || (isCurrentTerm ? "ACTIVE" : "ALL");
 
       const { where, params } =
         studentQueryWhere({ ...filters, status: dashboardStatus }, user);
@@ -922,22 +1157,27 @@ const periodMetrics = periodResult.rows;
           )
         : cats.campuses;
 
+      const dashboardData = {
+        ...cats,
+        campuses,
+        filters,
+        dashboardStatus,
+        currentTerm,
+        isCurrentTerm,
+        dashboardNeedsPeriod: false,
+        canExportDashboard,
+        historyCounts,
+        metrics,
+        campusMetrics,
+        financial,
+        ticketMetrics,
+        periodMetrics
+      };
+      if (exportExcel) return await writeDashboardExcel(req, res, dashboardData);
+
       const body = await new Promise((resolve, reject) => {
 
-res.render("dashboard", {
-
-  ...cats,
-  campuses,
-  filters,
-  dashboardStatus,
-  historyCounts,
-  metrics,
-  campusMetrics,
-  financial,
-  ticketMetrics,
-  periodMetrics
-
-}, (err, html) => {
+res.render("dashboard", dashboardData, (err, html) => {
 
           err ? reject(err) : resolve(html);
 
