@@ -16,7 +16,7 @@ import { fileURLToPath } from "url";
 import { v2 as cloudinary } from "cloudinary";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
 import { q, pool } from "./db.js";
-import { prepareCashControl, cashCsrf, registerPayment, registerExtraSale, cancelCashExtraSale, registerCashControl, findOpenCashBox } from "./cash_control.js";
+import { prepareCashControl, cashCsrf, registerPayment, registerExtraSale, cancelCashExtraSale, registerCashControl, findOpenCashBox, listStudentPayments } from "./cash_control.js";
 import {
   registerPhysicalDeliveries,
   ensureDeliveryTables
@@ -3310,15 +3310,8 @@ app.get("/students/:id",
   if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).map(Number).includes(Number(student.campus_id))) {
     return res.status(403).send("No autorizado");
   }
-  const pay = await q(
-    `SELECT p.*, u.username as created_by_username
-     FROM payments p
-     LEFT JOIN users u ON u.id = p.created_by
-     WHERE p.student_id=$1
-     ORDER BY p.created_at DESC`,
-    [studentId]
-  );
-  const payments = pay.rows.map(r => ({ ...r, created_at_fmt: dayjs(r.created_at).format("DD/MM/YYYY HH:mm") }));
+  const pay=await listStudentPayments(studentId);
+  const payments=pay.map(r=>({...r,created_at_fmt:dayjs(r.created_at).format("DD/MM/YYYY HH:mm")}));
 
   const body = await new Promise((resolve, reject) => {
     res.render("student_view", { student, totals, payments, user: req.session.user }, (err, html) => err ? reject(err) : resolve(html));
@@ -10598,18 +10591,8 @@ app.get("/portal/payments", requireStudentPortal, async (req, res) => {
   const info = await getStudentTotals(studentId);
   if (!info) return res.status(404).send("Alumno no encontrado");
 
-  const pay = await q(
-    `SELECT id, amount, method, status, note, created_at
-     FROM payments
-     WHERE student_id=$1
-     ORDER BY created_at DESC`,
-    [studentId]
-  );
-
-  const payments = pay.rows.map(p => ({
-    ...p,
-    created_at_fmt: dayjs(p.created_at).format("DD/MM/YYYY HH:mm")
-  }));
+  const pay=await listStudentPayments(studentId);
+  const payments=pay.map(p=>({...p,created_at_fmt:dayjs(p.created_at).format("DD/MM/YYYY HH:mm")}));
 
   res.render("portal_payments", {
     student: info.student,
@@ -13950,7 +13933,8 @@ async function renderPaymentHistoryPDF(req,res,studentId,actor) {
   try {
   res.setHeader("Cache-Control", "private, no-store");
   if (!actor.name) return res.status(409).send("Solicita a Administración General que registre tu nombre completo en Ajustes > Usuarios antes de emitir el historial.");
-  const code="HE-"+crypto.randomBytes(10).toString("hex").toUpperCase();
+  const serial=(await q("SELECT nextval('itcc_history_issue_seq')::text AS n")).rows[0].n;
+  const code="HE-"+String(serial).padStart(6,"0");
   const generatedAt=new Date();
   const client=await pool.connect();
   let info, pay;
@@ -13959,7 +13943,7 @@ async function renderPaymentHistoryPDF(req,res,studentId,actor) {
     await client.query("SET LOCAL statement_timeout='30s'");
     const query=(statement,params)=>client.query(statement,params);
     info=await getStudentTotals(studentId,query);
-    if(info)pay=await query(`SELECT id,amount,method,status,note,created_at FROM payments WHERE student_id=$1 AND status='CONFIRMED' ORDER BY created_at ASC,id ASC`,[studentId]);
+    if(info)pay=await listStudentPayments(studentId,query,true);
     await client.query("COMMIT");
   } catch(err){await client.query("ROLLBACK").catch(()=>{});throw err;}
   finally{client.release();}
@@ -13967,7 +13951,7 @@ async function renderPaymentHistoryPDF(req,res,studentId,actor) {
   const {student,totals}=info;
   if(actor.id && req.session.user?.role === "CAJERO" && !(req.session.user.campuses||[]).map(Number).includes(Number(student.campus_id))) return res.status(403).send("Campus no autorizado.");
   if(student.billing_active !== true) return res.status(403).send("El historial de pagos no está disponible porque la cobranza no está activa.");
-  const payments=pay.rows;
+  const payments=pay;
   
 const folio = student.payment_history_folio;
 
@@ -14240,311 +14224,91 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
     .strokeColor(YELLOW)
     .stroke();
 
-  let tableY = 542;
-
-  // Encabezado tabla
-  doc
-    .roundedRect(30, tableY, 552, 22, 5)
-    .fill(PURPLE);
-
-  doc
-    .font("Helvetica-Bold")
-    .fontSize(7.5)
-    .fillColor("#FFFFFF")
-    .text("FECHA", 42, tableY + 7, {
-      width: 110,
-      align: "center"
-    });
-
-  doc.text("MONTO", 160, tableY + 7, {
-    width: 90,
-    align: "center"
-  });
-
-  doc.text("MÉTODO", 260, tableY + 7, {
-    width: 145,
-    align: "center"
-  });
-
-  doc.text("ESTATUS", 420, tableY + 7, {
-    width: 145,
-    align: "center"
-  });
-
-  tableY += 22;
-
-  // Reserva espacio para la identidad y el código; los demás pagos van a continuación.
-  const maxPaymentsFirstPage = 2;
-  const visiblePayments = payments.slice(0, maxPaymentsFirstPage);
-
-  if (visiblePayments.length === 0) {
-    doc
-      .rect(30, tableY, 552, 24)
-      .fill(LIGHT_PURPLE);
-
-    doc
-      .font("Helvetica")
-      .fontSize(8)
-      .fillColor(GRAY)
-      .text(
-        "No existen pagos confirmados registrados.",
-        42,
-        tableY + 8,
-        {
-          width: 520,
-          align: "center"
-        }
-      );
-
-    tableY += 24;
-  } else {
-    visiblePayments.forEach((payment, index) => {
-      const rowColor = index % 2 === 0 ? "#FFFFFF" : LIGHT_PURPLE;
-
-      doc.rect(30, tableY, 552, 22).fill(rowColor);
-
-      doc
-        .font("Helvetica")
-        .fontSize(7.4)
-        .fillColor("#222222")
-        .text(
-          dayjs(payment.created_at).format("DD/MM/YYYY"),
-          42,
-          tableY + 7,
-          {
-            width: 110,
-            align: "center"
-          }
-        );
-
-      doc.text(
-        money(payment.amount),
-        160,
-        tableY + 7,
-        {
-          width: 90,
-          align: "center"
-        }
-      );
-
-      doc.text(
-        payment.method || "No especificado",
-        260,
-        tableY + 7,
-        {
-          width: 145,
-          align: "center"
-        }
-      );
-
-      doc
-        .font("Helvetica-Bold")
-        .fillColor(GREEN)
-        .text("✓ Pagado", 420, tableY + 7, {
-          width: 145,
-          align: "center"
-        });
-
-      tableY += 22;
-    });
+  // Cada fila identifica la cuenta que recibió ese abono, no la cuenta que emite el historial.
+  const columns=[
+    {title:"FECHA / FOLIO",width:104},
+    {title:"MONTO",width:70},
+    {title:"MÉTODO",width:75},
+    {title:"RECIBIÓ Y REGISTRÓ",width:235},
+    {title:"ESTADO",width:68}
+  ];
+  const tableLeft=30,tableWidth=552;
+  const drawPaymentHeader=y=>{
+    doc.roundedRect(tableLeft,y,tableWidth,22,4).fill(PURPLE);
+    let cx=tableLeft;
+    for(const c of columns){
+      doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#FFFFFF").text(c.title,cx+3,y+7,{width:c.width-6,align:"center"});
+      cx+=c.width;
+    }
+    return y+22;
+  };
+  const rowData=p=>{
+    const receiver=p.responsible;
+    const dt=new Intl.DateTimeFormat("es-MX",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"America/Matamoros"}).format(new Date(p.created_at));
+    return [dt+"\nPG-"+String(p.id).padStart(8,"0"),money(p.amount),p.method||"Sin especificar",
+      [receiver.name,receiver.department,receiver.campus,receiver.note].filter(Boolean).join("\n"),"Pagado"];
+  };
+  const rowHeight=vals=>Math.max(34,...vals.map((v,i)=>{
+    doc.font(i===3?"Helvetica-Bold":"Helvetica").fontSize(i===3?7.6:7.4);
+    return doc.heightOfString(v,{width:columns[i].width-8,align:i===3?"left":"center"})+10;
+  }));
+  const drawPayment=(vals,y,index)=>{
+    const h=rowHeight(vals);
+    doc.rect(tableLeft,y,tableWidth,h).fill(index%2===0?"#FFFFFF":LIGHT_PURPLE);
+    let cx=tableLeft;
+    for(let i=0;i<columns.length;i++){
+      doc.font(i===3?"Helvetica-Bold":"Helvetica").fontSize(i===3?7.6:7.4).fillColor(i===4?GREEN:"#222222")
+        .text(vals[i],cx+4,y+5,{width:columns[i].width-8,align:i===3?"left":"center"});
+      cx+=columns[i].width;
+    }
+    return y+h;
+  };
+  const emissionFooter=()=>{
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor(PURPLE)
+      .text("HISTORIAL EMITIDO POR: "+actor.name,40,668,{width:532,align:"center",height:22,ellipsis:true});
+    doc.font("Helvetica").fontSize(7.5).fillColor("#222222")
+      .text(actor.department+" | "+(student.campus_name||"Campus ITCC"),40,690,{width:532,align:"center",height:18,ellipsis:true});
+    doc.font("Helvetica-Bold").fontSize(8).fillColor(PURPLE)
+      .text("Código de emisión: "+code,40,710,{width:532,align:"center"});
+    doc.rect(0,730,612,32).fill(DARK_PURPLE);
+    doc.font("Helvetica").fontSize(7).fillColor("#FFFFFF")
+      .text("ITCC Universidad y Preparatoria",40,742,{width:180,lineBreak:false});
+    doc.text("www.itcc.edu.mx",230,742,{width:150,align:"center",lineBreak:false});
+    doc.font("Helvetica-Bold").fillColor(YELLOW).text("#yosoyitcc",420,742,{width:150,align:"right",lineBreak:false});
+  };
+  let y=drawPaymentHeader(542),index=0;
+  // La primera página tiene el resumen; si una fila es extensa va completa a la siguiente.
+  while(index<payments.length){
+    const vals=rowData(payments[index]),h=rowHeight(vals);
+    if(y+h>612)break;
+    y=drawPayment(vals,y,index++);
   }
-
-  // Total pagado
-  doc
-    .rect(30, tableY, 552, 24)
-    .fill("#EEE6FA");
-
-  doc
-    .font("Helvetica-Bold")
-    .fontSize(9)
-    .fillColor(PURPLE)
-    .text(
-      `TOTAL PAGADO: ${money(totalPaid)}`,
-      42,
-      tableY + 7,
-      {
-        width: 520,
-        align: "center"
-      }
-    );
-
-  tableY += 36;
-
-  // Nota aclaratoria
-  doc
-    .roundedRect(30, tableY, 552, 26, 5)
-    .lineWidth(0.8)
-    .strokeColor(YELLOW)
-    .stroke();
-
-  doc
-    .font("Helvetica")
-    .fontSize(7.5)
-    .fillColor(PURPLE)
-    .text(
-      "En caso de alguna aclaración, favor de acudir al Departamento de Egresos de la Universidad ITCC.",
-      47,
-      tableY + 9,
-      {
-        width: 518,
-        align: "center"
-      }
-    );
-
-  // Identidad real de quien emite, no firma facsimilar de un tercero.
-  const signatureY = tableY + 31;
-  doc.font("Helvetica-Bold").fontSize(8.5).fillColor(PURPLE)
-    .text("EMITIDO POR: "+actor.name,40,signatureY,{width:532,align:"center",height:22,ellipsis:true});
-  doc.font("Helvetica").fontSize(7.5).fillColor("#222222")
-    .text(actor.department+" | "+(student.campus_name||"Campus ITCC"),40,signatureY+22,{width:532,align:"center",height:12,ellipsis:true});
-  doc.font("Helvetica-Bold").fontSize(8).fillColor(PURPLE)
-    .text("Código de emisión: "+code,40,signatureY+35,{width:532,align:"center"});
-// Pie de página dentro del área imprimible
-doc
-  .rect(0, 730, 612, 32)
-  .fill(DARK_PURPLE);
-
-doc
-  .font("Helvetica")
-  .fontSize(7)
-  .fillColor("#FFFFFF")
-  .text("ITCC Universidad y Preparatoria", 40, 742, {
-    width: 180,
-    lineBreak: false
-  });
-
-doc.text("www.itcc.edu.mx", 230, 742, {
-  width: 150,
-  align: "center",
-  lineBreak: false
-});
-
-doc
-  .font("Helvetica-Bold")
-  .fillColor(YELLOW)
-  .text("#yosoyitcc", 420, 742, {
-    width: 150,
-    align: "right",
-    lineBreak: false
-  });
-  // Si hay más pagos, generar páginas adicionales
-  if (payments.length > maxPaymentsFirstPage) {
-    const remainingPayments = payments.slice(maxPaymentsFirstPage);
-
-    let pageRows = [];
-
-    remainingPayments.forEach((payment, index) => {
-      pageRows.push(payment);
-
-      const isLast = index === remainingPayments.length - 1;
-
-      if (pageRows.length === 24 || isLast) {
-        doc.addPage({
-          size: "LETTER",
-          layout: "portrait",
-          margin: 36
-        });
-
-        doc
-          .font("Helvetica-Bold")
-          .fontSize(17)
-          .fillColor(PURPLE)
-          .text("HISTORIAL DE PAGOS — CONTINUACIÓN", {
-            align: "center"
-          });
-
-        doc
-          .font("Helvetica")
-          .fontSize(9)
-          .fillColor(GRAY)
-          .text(student.full_name || "", {
-            align: "center"
-          });
-
-        doc.font("Helvetica").fontSize(8).fillColor(PURPLE).text(folio+" | Código: "+code,36,75,{width:540,align:"center"});
-        let extraY = 100;
-
-        doc
-          .rect(36, extraY, 540, 22)
-          .fill(PURPLE);
-
-        doc
-          .font("Helvetica-Bold")
-          .fontSize(8)
-          .fillColor("#FFFFFF")
-          .text("FECHA", 45, extraY + 7, {
-            width: 105,
-            align: "center"
-          });
-
-        doc.text("MONTO", 160, extraY + 7, {
-          width: 90,
-          align: "center"
-        });
-
-        doc.text("MÉTODO", 260, extraY + 7, {
-          width: 130,
-          align: "center"
-        });
-
-        doc.text("ESTATUS", 405, extraY + 7, {
-          width: 120,
-          align: "center"
-        });
-
-        extraY += 22;
-
-        pageRows.forEach((p, rowIndex) => {
-          doc
-            .rect(36, extraY, 540, 22)
-            .fill(rowIndex % 2 === 0 ? "#FFFFFF" : LIGHT_PURPLE);
-
-          doc
-            .font("Helvetica")
-            .fontSize(8)
-            .fillColor("#222222")
-            .text(
-              dayjs(p.created_at).format("DD/MM/YYYY"),
-              45,
-              extraY + 7,
-              {
-                width: 105,
-                align: "center"
-              }
-            );
-
-          doc.text(money(p.amount), 160, extraY + 7, {
-            width: 90,
-            align: "center"
-          });
-
-          doc.text(
-            p.method || "No especificado",
-            260,
-            extraY + 7,
-            {
-              width: 130,
-              align: "center"
-            }
-          );
-
-          doc
-            .font("Helvetica-Bold")
-            .fillColor(GREEN)
-            .text("✓ Pagado", 405, extraY + 7, {
-              width: 120,
-              align: "center"
-            });
-
-          extraY += 22;
-        });
-
-        doc.font("Helvetica-Bold").fontSize(8).fillColor(PURPLE)
-          .text(actor.name+" | "+actor.department,36,686,{width:540,align:"center",height:24,ellipsis:true})
-          .text("Código de emisión: "+code,36,718,{width:540,align:"center"});
-        pageRows = [];
-      }
-    });
+  if(index===0){
+    doc.rect(tableLeft,y,tableWidth,24).fill(LIGHT_PURPLE);
+    doc.font("Helvetica").fontSize(8).fillColor(GRAY).text(payments.length?"Consulta el detalle de abonos y responsables en la página siguiente.":"No existen pagos confirmados registrados.",42,y+8,{width:520,align:"center"});
+    y+=24;
+  }
+  doc.rect(tableLeft,y,tableWidth,24).fill("#EEE6FA");
+  doc.font("Helvetica-Bold").fontSize(9).fillColor(PURPLE)
+    .text("TOTAL ABONADO AL PAQUETE: "+money(totalPaid),42,y+7,{width:520,align:"center"});
+  const note=index<payments.length?"El desglose continúa en las páginas siguientes.":"El responsable de cada abono es independiente de quien emite el historial.";
+  doc.font("Helvetica").fontSize(7.5).fillColor(PURPLE).text(note,40,y+30,{width:532,align:"center"});
+  doc.font("Helvetica").fontSize(7).fillColor(GRAY)
+    .text("Los boletos adicionales se comprueban por separado. Para aclaraciones, acude a Egresos ITCC.",40,y+41,{width:532,align:"center"});
+  emissionFooter();
+  while(index<payments.length){
+    doc.addPage({size:"LETTER",layout:"portrait",margin:0});
+    doc.font("Helvetica-Bold").fontSize(17).fillColor(PURPLE).text("HISTORIAL DE PAGOS — CONTINUACIÓN",36,36,{width:540,align:"center"});
+    doc.font("Helvetica").fontSize(9).fillColor(GRAY).text(student.full_name||"",36,60,{width:540,align:"center",height:18,ellipsis:true});
+    doc.font("Helvetica").fontSize(8).fillColor(PURPLE).text(folio+" | Código: "+code,36,82,{width:540,align:"center"});
+    y=drawPaymentHeader(104);
+    while(index<payments.length){
+      const vals=rowData(payments[index]),h=rowHeight(vals);
+      if(h>520)throw new Error("Un movimiento contiene datos demasiado extensos para el historial.");
+      if(y+h>650)break;
+      y=drawPayment(vals,y,index++);
+    }
+    emissionFooter();
   }
   doc.end();
   const bytes=await pdfResult;

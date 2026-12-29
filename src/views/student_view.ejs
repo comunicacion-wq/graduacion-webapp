@@ -57,7 +57,7 @@
 <div class="table-responsive">
 <table class="table table-sm table-striped align-middle">
   <thead>
-    <tr><th>Fecha</th><th>Monto</th><th>Estatus</th><th>Cajero</th><th></th></tr>
+    <tr><th>Fecha</th><th>Monto</th><th>Estatus</th><th>Recibió y registró</th><th></th></tr>
   </thead>
   <tbody>
   <% payments.forEach(p => { %>
@@ -65,7 +65,10 @@
       <td><%= p.created_at_fmt %></td>
       <td>$<%= Number(p.amount).toFixed(2) %></td>
       <td><%= p.status %></td>
-      <td><%= p.created_by_username || '' %></td>
+      <td><strong><%= p.responsible?.name || "Responsable no registrado" %></strong>
+        <% if (p.responsible?.department) { %><div class="small text-muted"><%= p.responsible.department %></div><% } %>
+        <% if (p.responsible?.campus) { %><div class="small"><%= p.responsible.campus %></div><% } %>
+        <% if (p.responsible?.note) { %><div class="small text-muted"><%= p.responsible.note %></div><% } %></td>
       <td class="text-end">
         <% if (user.role === "ADMIN" || user.permissions?.download_receipts === true || (user.permissions?.create_payments === true && Number(p.created_by) === Number(user.id))) { %>
           <a class="btn btn-sm btn-outline-primary" href="/finance/receipts/<%= p.id %>.pdf">Comprobante PG-<%= String(p.id).padStart(8,"0") %></a>

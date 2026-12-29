@@ -90,6 +90,10 @@
                 <strong>Abono de graduación</strong>
                 <span>Fecha: <%= payment.created_at_fmt || "" %></span>
                 <span>Método: <%= payment.method || "No especificado" %></span>
+                <span>Recibió y registró: <strong><%= payment.responsible?.name || "Responsable no registrado" %></strong></span>
+                <% if (payment.responsible?.department) { %><span><%= payment.responsible.department %></span><% } %>
+                <% if (payment.responsible?.campus) { %><span>Campus del cobro: <%= payment.responsible.campus %></span><% } %>
+                <% if (payment.responsible?.note) { %><span><%= payment.responsible.note %></span><% } %>
                 <% if (payment.note) { %><span>Nota: <%= payment.note %></span><% } %>
                 <span class="payment-status <%= payment.status === 'CANCELED' ? 'canceled' : '' %>"><%= payment.status === "CANCELED" ? "Cancelado" : "Confirmado" %></span>
                 <% if (payment.status === "CONFIRMED") { %>
