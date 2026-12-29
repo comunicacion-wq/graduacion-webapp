@@ -1,0 +1,337 @@
+<h3><%= mode==='new' ? 'Nuevo alumno' : 'Editar alumno' %></h3>
+
+<form method="post" action="<%= action %>" class="row g-3">
+  <div class="col-12 col-md-6">
+    <label class="form-label">Nombre completo</label>
+    <input class="form-control" name="full_name" required value="<%= student.full_name || '' %>">
+<div id="duplicateNameAlert" class="alert alert-warning mt-2 d-none"></div>
+<div id="duplicate-warning" class="alert alert-warning mt-2 d-none"></div>
+  </div>
+
+  <div class="col-12 col-md-6">
+    <label class="form-label">Teléfono (WhatsApp, E.164)</label>
+   <input class="form-control" name="phone_e164" placeholder="Opcional: +521XXXXXXXXXX" value="<%= student.phone_e164 || '' %>">
+
+<div class="form-check mt-2">
+  <input class="form-check-input" type="checkbox" name="resend_credentials" id="resend_credentials" value="1">
+  <label class="form-check-label" for="resend_credentials">
+    Reenviar tarjeta de acceso por WhatsApp
+  </label>
+</div>
+
+</div>
+
+  <div class="col-12 col-md-3">
+    <label class="form-label">Campus</label>
+    <select class="form-select" name="campus_id" required>
+      <% campuses.forEach(c => { %>
+        <option value="<%= c.id %>" <%= String(student.campus_id)===String(c.id) ? 'selected':'' %>><%= c.name %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-3">
+    <label class="form-label">Turno</label>
+    <select class="form-select" name="shift_id" required>
+      <% shifts.forEach(s => { %>
+        <option value="<%= s.id %>" <%= String(student.shift_id)===String(s.id) ? 'selected':'' %>><%= s.name %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-3">
+    <label class="form-label">Periodo</label>
+    <select class="form-select" name="period_id" required>
+      <% periods.forEach(p => { %>
+        <option value="<%= p.id %>" <%= String(student.period_id)===String(p.id) ? 'selected':'' %>><%= p.name %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-3">
+    <label class="form-label">Año</label>
+    <select class="form-select" name="year_id" required>
+      <% years.forEach(y => { %>
+        <option value="<%= y.id %>" <%= String(student.year_id)===String(y.id) ? 'selected':'' %>><%= y.year %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-4">
+    <label class="form-label">Carrera</label>
+    <select class="form-select" name="career_id">
+      <option value="">(Sin carrera)</option>
+      <% careers.forEach(ca => { %>
+        <option value="<%= ca.id %>" <%= String(student.career_id)===String(ca.id) ? 'selected':'' %>><%= ca.name %></option>
+      <% }) %>
+    </select>
+    <div class="form-text">Edita carreras en Ajustes.</div>
+  </div>
+
+  <div class="col-6 col-md-2">
+    <label class="form-label">Grado</label>
+    <input class="form-control" name="grade" value="<%= student.grade || '' %>">
+  </div>
+
+  <div class="col-6 col-md-2">
+    <label class="form-label">Grupo</label>
+    <input class="form-control" name="group" value="<%= student.group || '' %>">
+  </div>
+
+  <div class="col-12 col-md-4">
+   <div class="col-12 col-md-3">
+  <label class="form-label">Paquete</label>
+  <select class="form-select" name="package_id" required>
+    <% packages.forEach(p => { %>
+      <option value="<%= p.id %>" <%= String(student.package_id) === String(p.id) ? 'selected' : '' %>>
+        <%= p.name %> - $<%= Number(p.cost || 0).toFixed(2) %>
+      </option>
+    <% }) %>
+  </select>
+</div>
+
+<div class="col-12 col-md-3">
+  <div class="form-check mt-4">
+    <input
+      class="form-check-input"
+      type="checkbox"
+      name="billing_active"
+      value="1"
+      id="billing_active"
+      <%= student.billing_active ? 'checked' : '' %>
+    >
+
+    <label class="form-check-label" for="billing_active">
+      Activar cobranza del alumno
+    </label>
+
+    <div class="form-text">
+      Si está desactivado, el alumno aparece en Control Escolar, pero no afecta saldos ni cobranza.
+    </div>
+  </div>
+</div>
+      <% packages.forEach(p => { %>
+        <option value="<%= p.id %>" <%= String(student.package_id)===String(p.id) ? 'selected':'' %>><%= p.name %> - $<%= Number(p.cost).toFixed(2) %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <% if(canSetDiscount){ %>
+  <div class="col-12">
+    <hr>
+    <h5>Descuento (en pesos)</h5>
+  </div>
+
+  <div class="col-12 col-md-3">
+    <label class="form-label">Monto descuento ($)</label>
+    <input class="form-control" name="discount_amount" value="<%= student.discount_amount ?? 0 %>">
+  </div>
+
+  <div class="col-12 col-md-9">
+    <label class="form-label">Motivo (opcional)</label>
+    <input class="form-control" name="discount_reason" value="<%= student.discount_reason || '' %>">
+  </div>
+
+  <% } %>
+  <div class="col-12 d-flex gap-2">
+<hr class="my-4">
+
+<h5>Acceso automático al portal</h5>
+
+<div class="row g-3">
+  <div class="col-md-6">
+    <label class="form-label">Usuario generado</label>
+    <input
+      type="text"
+      id="portal_username_preview"
+      class="form-control"
+      readonly>
+    <input
+      type="hidden"
+      name="portal_username"
+      id="portal_username">
+  </div>
+
+  <div class="col-md-6">
+    <label class="form-label">Contraseña generada</label>
+    <input
+      type="text"
+      id="portal_password_preview"
+      class="form-control"
+      readonly
+      value="Individual al guardar">
+    <input
+      type="hidden"
+      name="portal_password"
+      id="portal_password"
+      value="">
+  </div>
+</div>
+
+<p class="text-muted mt-2">
+  El usuario se genera automáticamente con el nombre y 2 letras del apellido.
+  Si ya existe uno igual, el sistema agregará un número al final al guardar.
+</p>
+    <button class="btn btn-primary">Guardar</button>
+    <a class="btn btn-outline-secondary" href="/students">Cancelar</a>
+  </div>
+
+  <% if (mode==='new') { %>
+    <div class="col-12">
+      <div class="alert alert-info">
+        Al guardar, el sistema crea usuario del alumno y envía WhatsApp con credenciales (si está activo).
+      </div>
+    </div>
+  <% } %>
+</form>
+<script>
+  function generarUsuarioPortal() {
+    const fullNameInput = document.querySelector('input[name="full_name"]');
+    const usernamePreview = document.getElementById("portal_username_preview");
+    const usernameHidden = document.getElementById("portal_username");
+    const passwordPreview = document.getElementById("portal_password_preview");
+    const passwordHidden = document.getElementById("portal_password");
+
+    if (!fullNameInput || !usernamePreview || !usernameHidden) return;
+
+    const fullName = (fullNameInput.value || "").trim().toLowerCase();
+    const parts = fullName.split(/\s+/).filter(Boolean);
+
+    const nombre = parts[0] || "";
+    const apellido = parts[1] || "";
+
+    let usernameBase = (nombre + apellido.substring(0, 2))
+      .replace(/[^a-z0-9]/g, "");
+
+    if (!usernameBase) {
+      usernameBase = "alumno";
+    }
+
+    usernamePreview.value = usernameBase;
+    usernameHidden.value = usernameBase;
+
+    passwordPreview.value = "Individual al guardar";
+    passwordHidden.value = "";
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const fullNameInput = document.querySelector('input[name="full_name"]');
+    if (fullNameInput) {
+      fullNameInput.addEventListener("input", generarUsuarioPortal);
+      generarUsuarioPortal();
+    }
+  });
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+ const input = document.querySelector('input[name="full_name"]');
+const phoneInput = document.querySelector('input[name="phone_e164"]');
+const warning = document.getElementById("duplicate-warning");
+
+let timeout = null;
+
+if (input && warning) {
+  const revisarDuplicados = () => {
+    clearTimeout(timeout);
+
+    const fullName = input.value.trim();
+    const phone = phoneInput ? phoneInput.value.trim() : "";
+
+    if (fullName.length < 3 && phone.length < 8) {
+      warning.classList.add("d-none");
+      warning.innerHTML = "";
+      return;
+    }
+
+    timeout = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({
+          full_name: fullName,
+          phone_e164: phone
+        });
+
+        const res = await fetch(`/students/check-duplicate?${params.toString()}`);
+        const data = await res.json();
+
+        if ((data.exact && data.exact.length > 0) || (data.similar && data.similar.length > 0)) {
+          warning.classList.remove("d-none");
+
+          let html = "⚠️ Posibles duplicados:<br>";
+
+          if (data.exact && data.exact.length > 0) {
+            html += "<strong>Coincidencias exactas:</strong><br>";
+            html += data.exact.map(s => `• ${s.full_name} (${s.phone_e164 || "sin teléfono"})`).join("<br>");
+            html += "<br>";
+          }
+
+          if (data.similar && data.similar.length > 0) {
+            html += "<strong>Coincidencias similares:</strong><br>";
+            html += data.similar.map(s => `• ${s.full_name} (${s.phone_e164 || "sin teléfono"})`).join("<br>");
+          }
+
+          warning.innerHTML = html;
+        } else {
+          warning.classList.add("d-none");
+          warning.innerHTML = "";
+        }
+      } catch (err) {
+        console.error("Error revisando duplicados:", err);
+      }
+    }, 500);
+  };
+
+  input.addEventListener("input", revisarDuplicados);
+
+  if (phoneInput) {
+    phoneInput.addEventListener("input", revisarDuplicados);
+  }
+}
+</script>
+<script>
+  const fullNameInput = document.querySelector('input[name="full_name"]');
+  const duplicateAlert = document.getElementById("duplicateNameAlert");
+
+  let duplicateTimer = null;
+
+  if (fullNameInput && duplicateAlert) {
+    fullNameInput.addEventListener("input", function () {
+      clearTimeout(duplicateTimer);
+
+      const name = fullNameInput.value.trim();
+
+      if (name.length < 5) {
+        duplicateAlert.classList.add("d-none");
+        duplicateAlert.innerHTML = "";
+        return;
+      }
+
+      duplicateTimer = setTimeout(async function () {
+        try {
+          const response = await fetch(`/students/check-duplicate-name?name=${encodeURIComponent(name)}`);
+          const data = await response.json();
+
+          if (!data.matches || data.matches.length === 0) {
+            duplicateAlert.classList.add("d-none");
+            duplicateAlert.innerHTML = "";
+            return;
+          }
+
+          duplicateAlert.classList.remove("d-none");
+          duplicateAlert.innerHTML = `
+            <strong>Posibles alumnos ya registrados:</strong>
+            <ul class="mb-0 mt-2">
+              ${data.matches.map(s => `
+                <li>
+                  ${s.full_name}
+                  ${s.phone_e164 ? `<span class="text-muted">(${s.phone_e164})</span>` : ""}
+                </li>
+              `).join("")}
+            </ul>
+          `;
+        } catch (err) {
+          duplicateAlert.classList.add("d-none");
+          duplicateAlert.innerHTML = "";
+        }
+      }, 400);
+    });
+  }
+</script>
