@@ -10,6 +10,7 @@ import { pool, q } from "./db.js";
 import { requireAuth, requireRole, hasPermission } from "./security.js";
 import { getTariffQuote, lockTariffs, makeVerification, archiveVerification } from "./finance_center.js";
 import { staffIdentity } from "./staff_accounts.js";
+import {prepareSupervision,startSupervisionWorker,registerSupervision} from "./supervision.js";
 
 let ready = false;
 const methods = ["Efectivo", "Transferencia", "Tarjeta"];
@@ -344,6 +345,7 @@ export async function prepareCashControl(){
     `);
   });
   ready=true;
+  try { await prepareSupervision(); startSupervisionWorker(); console.log("ITCC v3.4: supervisión y cola de avisos preparadas."); } catch(e) { console.error("ITCC: supervisión no preparada; revisa logs antes de activar avisos.",e.code||e.message); }
   console.log("ITCC v2.2: control de caja, reportes y anulación revisada de boletos de prueba preparados.");
 }
 function safe(fn){
@@ -944,6 +946,19 @@ async function readReport(f){
     return result.rows;
   }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e;}finally{client.release();}
 }
+// Consulta de solo lectura por ID histórico estable. No depende del campus actual del responsable.
+async function readOwnerReport(ownerId,from,to){
+  return (await q(ledgerCTE+`
+    SELECT l.*, COALESCE(NULLIF(mp.owner_staff_label,''),NULLIF(mx.owner_staff_label,''),NULLIF(a.staff_label,''),l.owner_name) AS responsible_label
+    FROM ledger l
+    LEFT JOIN itcc_payment_responsibles a ON a.kind=l.kind AND a.origin_id=l.origin_id
+    LEFT JOIN itcc_cash_movements mp ON l.kind='PG' AND mp.payment_id=l.origin_id
+    LEFT JOIN itcc_cash_extra_movements mx ON l.kind='BE' AND mx.sale_id=l.origin_id
+    WHERE COALESCE(a.owner_user_id,l.owner_user_id)=$2::integer
+    AND ($3::date IS NULL OR l.recorded_at>=($3::date::timestamp AT TIME ZONE 'America/Matamoros'))
+    AND ($4::date IS NULL OR l.recorded_at<(($4::date+1)::timestamp AT TIME ZONE 'America/Matamoros'))
+    ORDER BY l.recorded_at,l.kind,l.origin_id LIMIT 10001`,[null,ownerId,from,to])).rows;
+}
 function reportState(r){
   return r.payment_status==="CONFIRMED"?(r.changed?"CONFIRMADO · REVISAR CAMBIOS":"CONFIRMADO"):r.payment_status==="MODIFICADO"?"MODIFICADO · REVISAR":statusText(r);
 }
@@ -1271,9 +1286,10 @@ async function practicePage(req,res,page){
 function shareForm(req,r,kind){
   if(r.payment_status!=="CONFIRMED")return "";
   if(!/^\d{10,15}$/.test(String(r.student_phone||"").replace(/\D/g,"")))return '<p class="alert alert-warning mt-3">No hay teléfono válido. Descarga el PDF y entrégalo al alumno.</p>';
-  return '<form class="mt-3" method="post" action="/finance/receipt-share/'+kind+'/'+(r.sale_id||r.payment_id)+'" target="_blank">'+csrfInput(req)+'<label class="form-check"><input class="form-check-input" type="checkbox" name="confirm_phone" value="1" required> Confirmo que '+esc(r.student_phone)+' pertenece al alumno y autorizó recibir su comprobante por WhatsApp.</label><button class="btn btn-success mt-2">Enviar comprobante por WhatsApp</button><p class="small text-muted mt-2">Abre el chat con una liga privada de descarga del PDF, sin acceso al portal. Confirma Enviar en WhatsApp. Sin API no se puede enviar automáticamente ni confirmar su recepción.</p></form>';
+  return '<form class="mt-3" method="post" action="/finance/receipt-share/'+kind+'/'+(r.sale_id||r.payment_id)+'" target="_blank">'+csrfInput(req)+'<label class="form-check"><input class="form-check-input" type="checkbox" name="confirm_phone" value="1" required> Confirmo que '+esc(r.student_phone)+' pertenece al alumno y autorizó recibir su comprobante por WhatsApp.</label><button class="btn btn-success mt-2">Enviar comprobante por WhatsApp</button><p class="small text-muted mt-2">Abre el chat con una liga privada de descarga del PDF, sin acceso al portal. Confirma Enviar en WhatsApp. Si se habilitaron avisos automáticos, verifica antes si el alumno ya recibió el mensaje. Este botón sigue siendo manual.</p></form>';
 }
 export function registerCashControl(app,render,requireStudentPortal){
+  registerSupervision(app,render,{readOwnerReport,cashRows:getCenterCashRows});
   const staff=[requireAuth,requireRole("ADMIN","CAJERO")];
   const uploadEvidence=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1024*1024,files:1,fields:10,fieldSize:4096}}).single("evidence");
   function evidenceMiddleware(req,res,next){
