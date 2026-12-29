@@ -1,0 +1,439 @@
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <h3 class="mb-0">Alumnos</h3>
+  <div class="d-flex gap-2">
+ <% if (user.role === "ADMIN") { %>
+<a class="btn btn-outline-secondary" href="/students/export">Extraer archivo (Excel)</a>
+<% } %>
+
+<% if (user.role === "ADMIN") { %>
+<a class="btn btn-outline-success" href="/students/import">
+  Importar Excel
+</a>
+<% } %>
+
+<% if (user.role === "ADMIN") { %>
+<a class="btn btn-outline-dark" href="/students/graduation-groups">
+  Grupos a egresar
+</a>
+<% } %>
+
+<% if ((user.role === "ADMIN" || user.permissions?.create_students === true) && (user.role === "ADMIN" || user.permissions?.assign_packages === true)) { %>
+<a class="btn btn-primary" href="/students/new">+ Nuevo alumno</a>
+<% } %>
+  </div>
+</div>
+
+<form class="row g-2 mb-3" method="get" action="/students">
+  <div class="col-12 col-md-3">
+    <select class="form-select" name="campus_id">
+      <option value="">Campus (Todos)</option>
+      <% campuses.forEach(c => { %>
+        <option value="<%= c.id %>" <%= String(filters.campus_id)===String(c.id) ? 'selected':'' %>><%= c.name %><%= c.active === false ? " (inactivo)" : "" %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-2">
+    <select class="form-select" name="shift_id">
+      <option value="">Turno (Todos)</option>
+      <% shifts.forEach(s => { %>
+        <option value="<%= s.id %>" <%= String(filters.shift_id)===String(s.id) ? 'selected':'' %>><%= s.name %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-2">
+    <select class="form-select" name="period_id">
+      <option value="">Periodo (Todos)</option>
+      <% periods.forEach(p => { %>
+        <option value="<%= p.id %>" <%= String(filters.period_id)===String(p.id) ? 'selected':'' %>><%= p.name %><%= p.active === false ? " (archivado)" : "" %></option>
+      <% }) %>
+    </select>
+  </div>
+
+  <div class="col-12 col-md-2">
+    <select class="form-select" name="year_id">
+      <option value="">Año (Todos)</option>
+      <% years.forEach(y => { %>
+        <option value="<%= y.id %>" <%= String(filters.year_id)===String(y.id) ? 'selected':'' %>><%= y.year %><%= y.active === false ? " (archivado)" : "" %></option>
+      <% }) %>
+    </select>
+  </div>
+<div class="col-12 col-md-2">
+  <select class="form-select" name="career_id">
+    <option value="">Carrera (Todas)</option>
+    <% careers.forEach(c => { %>
+      <option value="<%= c.id %>" <%= String(filters.career_id)===String(c.id) ? 'selected':'' %>>
+        <%= c.name %>
+      </option>
+    <% }) %>
+  </select>
+</div>
+
+<div class="col-12 col-md-1">
+  <select class="form-select" name="grade">
+    <option value="">Grado</option>
+    <% grades.forEach(g => { %>
+      <option value="<%= g.grade %>" <%= String(filters.grade)===String(g.grade) ? 'selected':'' %>>
+        <%= g.grade %>
+      </option>
+    <% }) %>
+  </select>
+</div>
+
+<div class="col-12 col-md-1">
+  <select class="form-select" name="group">
+    <option value="">Grupo</option>
+    <% groups.forEach(g => { %>
+      <option value="<%= g.group %>" <%= String(filters.group)===String(g.group) ? 'selected':'' %>>
+        <%= g.group %>
+      </option>
+    <% }) %>
+  </select>
+</div>
+<div class="col-12 col-md-2">
+  <select class="form-select" name="package_id">
+    <option value="">Paquete (Todos)</option>
+    <% packages.forEach(p => { %>
+      <option value="<%= p.id %>" <%= String(filters.package_id)===String(p.id) ? 'selected':'' %>>
+        <%= p.name %>
+      </option>
+    <% }) %>
+  </select>
+</div>
+<div class="col-12 col-md-2">
+  <select class="form-select" name="status">
+    <option value="">Activos</option>
+
+    <option value="GRADUATED"
+      <%= filters.status === 'GRADUATED' ? 'selected' : '' %>>
+      Egresados
+    </option>
+
+    <option value="ALL"
+      <%= filters.status === 'ALL' ? 'selected' : '' %>>
+      Todos
+    </option>
+  </select>
+</div>
+  <div class="col-12 col-md-2">
+  <select class="form-select" name="refund_status">
+
+    <option value="">
+      Devoluciones (Todas)
+    </option>
+
+    <option
+      value="WITH_REFUND"
+      <%= filters.refund_status === "WITH_REFUND" ? "selected" : "" %>
+    >
+      Con devolución
+    </option>
+
+    <option
+      value="WITHOUT_REFUND"
+      <%= filters.refund_status === "WITHOUT_REFUND" ? "selected" : "" %>
+    >
+      Sin devolución
+    </option>
+
+  </select>
+</div>
+<div class="col-12 col-md-3">
+    <input class="form-control" name="q" placeholder="Buscar (nombre/teléfono)" value="<%= filters.q || '' %>">
+  </div>
+
+  <div class="col-12 d-flex justify-content-end">
+    <button class="btn btn-secondary" type="submit">Filtrar</button>
+  </div>
+</form>
+<% if (user.role === "ADMIN" && filters.status !== "GRADUATED") { %>
+<form method="POST" action="/students/graduate-filtered"
+      onsubmit="return confirm('¿Seguro que deseas egresar todos los alumnos filtrados por periodo y año?');"
+      class="mb-3 d-flex justify-content-end gap-2">
+
+  <input type="hidden" name="campus_id" value="<%= filters.campus_id || '' %>">
+  <input type="hidden" name="shift_id" value="<%= filters.shift_id || '' %>">
+  <input type="hidden" name="period_id" value="<%= filters.period_id || '' %>">
+  <input type="hidden" name="year_id" value="<%= filters.year_id || '' %>">
+
+  <button type="submit" class="btn btn-outline-secondary">
+    Egresar periodo filtrado
+  </button>
+</form>
+<% } %>
+<div class="row g-2 mb-3">
+  <div class="col-12 col-md-3">
+    <div class="card">
+      <div class="card-body py-2">
+        <div class="text-muted small">Total filtrados</div>
+        <h4 class="mb-0"><%= totalFiltered || 0 %></h4>
+      </div>
+    </div>
+  </div>
+
+<div class="col-12 col-md-3">
+  <div class="card">
+    <div class="card-body py-2">
+      <div class="text-muted small">Cobranza activa</div>
+      <h4 class="mb-0"><%= totalBillingActive || 0 %></h4>
+    </div>
+  </div>
+</div>
+
+<div class="col-12 col-md-3">
+  <div class="card">
+    <div class="card-body py-2">
+      <div class="text-muted small">Portal listo</div>
+      <h4 class="mb-0"><%= totalPortalReady || 0 %></h4>
+    </div>
+  </div>
+</div>
+
+<div class="col-12 col-md-3">
+  <a
+    href="/students?portal_status=MISSING"
+    class="text-decoration-none text-reset"
+  >
+    <div class="card">
+      <div class="card-body py-2">
+        <div class="text-muted small">Falta acceso</div>
+        <h4 class="mb-0"><%= totalMissingPortal || 0 %></h4>
+        <div class="small text-primary mt-1">
+          Ver alumnos
+        </div>
+      </div>
+    </div>
+  </a>
+</div>
+<% packageSummary.forEach(pkg => { %>
+    <div class="col-12 col-md-3">
+      <div class="card">
+        <div class="card-body py-2">
+          <div class="text-muted small"><%= pkg.name %></div>
+          <h4 class="mb-0"><%= pkg.total || 0 %></h4>
+        </div>
+      </div>
+    </div>
+  <% }) %>
+</div>
+<form method="POST" action="/students/billing-multiple" id="bulkActionForm">
+  <% if (user.role === "ADMIN") { %>
+    <input type="hidden" name="cash_csrf" value="<%= studentStatusCsrf %>">
+  <% } %>
+  <% if (user.role === "ADMIN") { %>
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div class="form-check">
+      <input class="form-check-input" type="checkbox" id="selectAllStudents">
+      <label class="form-check-label" for="selectAllStudents">
+        Seleccionar todos
+      </label>
+    </div>
+
+<div class="d-flex gap-2">
+<button
+  class="btn btn-success"
+  type="submit"
+  name="billing_action"
+  value="activate"
+  onclick="return confirm('¿Activar cobranza para los alumnos seleccionados?')">
+  Activar cobranza seleccionados
+</button>
+
+<button
+  class="btn btn-warning"
+  type="submit"
+  name="billing_action"
+  value="deactivate"
+  onclick="return confirm('¿Desactivar cobranza para los alumnos seleccionados?')">
+  Desactivar cobranza seleccionados
+</button>
+
+  <button
+    class="btn btn-danger"
+    type="submit"
+    formaction="/students/delete-multiple"
+    onclick="return confirm('¿Eliminar los alumnos seleccionados?')">
+    Eliminar seleccionados
+  </button>
+</div>
+  </div>
+
+  
+<% } %><div class="table-responsive">
+    <table class="table table-sm table-striped align-middle">
+      <thead>
+        <tr>
+          <th style="width:40px;"></th>
+          <th>Nombre</th>
+          <th>Campus</th>
+          <th>Turno</th>
+          <th>Periodo/Año</th>
+          <th>Paquete</th>
+          <th>Saldo</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% students.forEach(s => { %>
+          <tr>
+            <td>
+              <input
+                class="form-check-input student-checkbox"
+                type="checkbox"
+                name="student_ids"
+                value="<%= s.id %>">
+            </td>
+            <td>
+              <%= s.full_name %>
+              <div class="mt-1">
+                <% if (s.status === "GRADUATED") { %>
+                  <span class="badge bg-secondary">EGRESADO</span>
+                <% } else if (!s.status || s.status === "ACTIVE") { %>
+                  <span class="badge bg-success">ACTIVO</span>
+                <% } else { %>
+                  <span class="badge bg-secondary"><%= s.status %></span>
+                <% } %>
+              </div>
+<% if (s.has_refund) { %>
+
+  <div style="margin-top:5px;">
+
+    <span
+      class="badge bg-danger"
+      title="Este alumno tiene una devolución registrada"
+    >
+      ↩ DEVOLUCIÓN GENERADA
+    </span>
+
+    <span class="text-danger small ms-1">
+      $<%= Number(s.total_refunded || 0).toLocaleString("es-MX", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      }) %>
+    </span>
+
+  </div>
+
+<% } %>
+              <div class="text-muted small"><%= s.phone_e164 %></div>
+            </td>
+            <td><%= s.campus_name || '' %></td>
+            <td><%= s.shift_name || '' %></td>
+            <td><%= (s.period_name || '') %> / <%= (s.grad_year || '') %></td>
+            <td><%= s.package_name || '' %></td>
+            <td>$<%= Number(s.balance || 0).toFixed(2) %></td>
+
+            <td class="text-end">
+  <div class="d-flex flex-wrap justify-content-end gap-1">
+
+    <% if (user.role === "ADMIN" || user.permissions?.view_payment_history === true) { %><a
+      class="btn btn-sm btn-outline-primary"
+      href="/students/<%= s.id %>"
+    >
+      Ver
+    </a><% } %>
+
+    <% if ((user.role === "ADMIN" || user.permissions?.edit_students === true)) { %>
+<a
+      class="btn btn-sm btn-primary"
+      href="/students/<%= s.id %>/edit"
+    >
+      Editar
+    </a>
+<% } %>
+
+    <% if (s.billing_active && (user.role === "ADMIN" || user.permissions?.download_payment_history === true)) { %>
+      <a
+        class="btn btn-sm btn-outline-dark"
+        href="/students/<%= s.id %>/payment-history.pdf"
+        target="_blank"
+      >
+        📄 Historial
+      </a>
+    <% } %>
+<% if (user && user.role === "ADMIN" && s.billing_active) { %>
+  <a
+    class="btn btn-sm btn-outline-danger"
+    href="/students/<%= s.id %>/refund"
+  >
+    ↩ Generar devolución
+  </a>
+<% } %>
+<% if (s.billing_active && (user.role === "ADMIN" || (user.permissions?.create_payments === true && user.permissions?.create_extra_tickets === true))) { %>
+  <a
+    class="btn btn-sm btn-outline-success"
+    href="/students/<%= s.id %>/extra-tickets"
+  >
+    🎟️ Boletos extra
+  </a>
+<% } %>
+    <% if ((user.role === "ADMIN" || user.permissions?.activate_billing === true)) { %>
+<button
+      type="submit"
+      formaction="/students/<%= s.id %>/toggle-billing"
+      formmethod="POST"
+      class="btn btn-sm <%= s.billing_active ? 'btn-outline-warning' : 'btn-outline-success' %>"
+      onclick="return confirm('¿Cambiar estatus de cobranza de este alumno?');"
+    >
+      <%= s.billing_active ? 'Desactivar cobranza' : 'Activar cobranza' %>
+    </button>
+<% } %>
+
+    <% if (user.role === "ADMIN") { %>
+      <% if (s.status === "GRADUATED") { %>
+        <button
+          type="submit"
+          formaction="/students/<%= s.id %>/reactivate"
+          formmethod="POST"
+          class="btn btn-sm btn-outline-success"
+          onclick="return confirm('¿Reactivar a este alumno? Solo se corregirá su estatus académico. Sus pagos, cobranza y boletos permanecerán sin cambios.');"
+        >
+          Reactivar alumno
+        </button>
+      <% } else if (!s.status || s.status === "ACTIVE") { %>
+        <button
+          type="submit"
+          formaction="/students/<%= s.id %>/graduate"
+          formmethod="POST"
+          class="btn btn-sm btn-outline-secondary"
+          onclick="return confirm('¿Marcar alumno como egresado?');"
+        >
+          Egresar
+        </button>
+      <% } %>
+    <% } %>
+
+    <% if (user.role === "ADMIN") { %>
+<button
+      type="submit"
+      formaction="/students/<%= s.id %>/delete"
+      formmethod="POST"
+      class="btn btn-sm btn-outline-danger"
+      onclick="return confirm('¿Seguro que deseas eliminar este alumno?');"
+    >
+      Eliminar
+    </button>
+<% } %>
+
+  </div>
+</td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+</form>
+
+<script>
+  const selectAllStudents = document.getElementById("selectAllStudents");
+  const studentCheckboxes = document.querySelectorAll(".student-checkbox");
+
+  if (selectAllStudents) {
+    selectAllStudents.addEventListener("change", function () {
+      studentCheckboxes.forEach(cb => {
+        cb.checked = selectAllStudents.checked;
+      });
+    });
+  }
+</script>

@@ -1,0 +1,409 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+
+  <div>
+    <h3>Editar usuario</h3>
+    <p class="text-muted mb-0">
+      Configuracion de accesos y autorizaciones.
+    </p>
+  </div>
+
+  <a href="/settings/users"
+    class="btn btn-secondary btn-sm">
+    Volver
+  </a>
+
+</div>
+
+<form method="POST"
+  action="/settings/users/<%= userEdit.id %>/edit">
+
+  <!-- INFORMACION GENERAL -->
+
+  <div class="card mb-3">
+    <div class="card-body">
+
+      <h5 class="mb-3">
+        Informacion general
+      </h5>
+
+      <div class="row g-3">
+
+        <div class="col-md-6">
+          <label class="form-label">Usuario</label>
+
+          <input type="text"
+            name="username"
+            class="form-control"
+            value="<%= userEdit.username %>"
+            required>
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">
+            Nueva contraseña
+          </label>
+
+          <input type="password"
+            name="password"
+            class="form-control"
+            autocomplete="new-password"
+            placeholder="Dejar vacio para conservarla">
+
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">Rol</label>
+
+          <select name="role"
+            class="form-select" required>
+
+            <% ["ADMIN", "CAJERO", "STUDENT", "PROVEEDOR"].forEach(role => { %>
+
+              <option value="<%= role %>"
+                <%= userEdit.role === role ? "selected" : "" %>>
+                <%= role %>
+              </option>
+
+            <% }) %>
+
+          </select>
+
+        </div>
+
+        <div class="col-md-6">
+
+          <label class="form-label">Estatus</label>
+
+          <select name="active"
+            class="form-select" required>
+
+            <option value="true"
+              <%= userEdit.active ? "selected" : "" %>>
+              Activo
+            </option>
+
+            <option value="false"
+              <%= !userEdit.active ? "selected" : "" %>>
+              Inactivo
+            </option>
+
+          </select>
+
+        </div>
+
+      </div>
+
+    </div>
+  </div>
+
+  <!-- CAMPUS AUTORIZADOS -->
+
+  <div class="card mb-3">
+
+    <div class="card-body">
+
+      <h5>Campus autorizados</h5>
+
+      <p class="text-muted small">
+        Selecciona los campus que el usuario
+        puede consultar y operar.
+      </p>
+
+      <div class="row g-2">
+
+        <% campuses.forEach(campus => { %>
+
+          <div class="col-md-6 col-lg-4">
+
+            <div class="form-check border rounded p-3 ps-5">
+
+              <input
+                class="form-check-input"
+                type="checkbox"
+                name="campus_ids"
+                value="<%= campus.id %>"
+                id="campus_<%= campus.id %>"
+                <%= assignedCampusIds.includes(campus.id) ? "checked" : "" %>>
+
+              <label class="form-check-label"
+                for="campus_<%= campus.id %>">
+
+                <%= campus.name %>
+
+              </label>
+
+            </div>
+
+          </div>
+
+        <% }) %>
+
+      </div>
+
+    </div>
+
+  </div>
+
+  <!-- PERMISOS Y AUTORIZACIONES -->
+
+  <div class="card mb-3">
+
+    <div class="card-body">
+
+      <h5>Permisos y autorizaciones</h5>
+
+      <p class="text-muted small">
+        Selecciona las acciones que este usuario
+        tiene autorizadas.
+      </p>
+
+      <div class="alert alert-warning small">
+
+        Las cuentas con rol ADMIN tienen acceso
+        completo al sistema.
+
+        Al cajero solo se le permiten las acciones habilitadas y los campus asignados.
+        Ten en cuenta las dependencias indicadas junto a las casillas.
+        Para cobrar, debe tener una caja abierta en el campus correspondiente.
+        Las opciones exclusivas de administración no se habilitan marcando una casilla.
+
+      </div>
+
+      <div class="d-flex flex-wrap gap-2 mb-3">
+
+        <button type="button"
+          class="btn btn-outline-primary btn-sm"
+          onclick="selectAllPermissions(true)">
+          Seleccionar todos
+        </button>
+
+        <button type="button"
+          class="btn btn-outline-secondary btn-sm"
+          onclick="selectAllPermissions(false)">
+          Desmarcar todos
+        </button>
+
+      </div>
+
+      <div class="mb-3">
+
+        <strong id="permissionCounter">
+          0 permisos seleccionados
+        </strong>
+
+      </div>
+
+      <% permissionGroups.forEach((group, index) => { %>
+
+        <details class="border rounded mb-3"
+          style="overflow:hidden;">
+
+          <summary class="p-3 fw-bold"
+            style="background:#F4F0FA; cursor:pointer;">
+
+            <%= group.title %>
+
+            <span class="badge bg-secondary ms-2"
+              id="group_count_<%= index %>">
+              0
+            </span>
+
+          </summary>
+
+          <div class="p-3">
+
+            <div class="form-check mb-3">
+
+              <input
+                type="checkbox"
+                class="form-check-input"
+                id="select_group_<%= index %>"
+                onchange="selectGroup(<%= index %>, this.checked)">
+
+              <label class="form-check-label fw-bold"
+                for="select_group_<%= index %>">
+
+                Autorizar todo el modulo
+
+              </label>
+
+            </div>
+
+            <hr>
+
+            <div class="row g-3">
+
+              <% Object.entries(group.permissions).forEach(([key, label]) => { %>
+
+                <div class="col-md-6">
+
+                  <div class="form-check">
+
+                    <input
+                      class="form-check-input permission-checkbox"
+                      type="checkbox"
+                      name="<%= key %>"
+                      id="permission_<%= key %>"
+                      value="true"
+                      data-group="<%= index %>"
+                      onchange="updatePermissionCounter()"
+                      <%= userEdit.permissions?.[key] === true ? "checked" : "" %>>
+
+                    <label class="form-check-label"
+                      for="permission_<%= key %>">
+
+                      <%= label %>
+
+                    </label>
+                    <%
+                      const cashierPermissionNotes = {
+                        view_dashboard: "Requiere también indicadores financieros y estadísticas de graduación.",
+                        view_students: "El listado de Control escolar requiere también Consultar pagos.",
+                        view_finances: "Habilita Finanzas para consultar alumnos y saldos. No permite registrar pagos.",
+                        view_payments: "Habilita consulta de Finanzas. Junto con Consultar alumnos permite Control escolar.",
+                        create_payments: "Permite registrar abonos con caja abierta; no autoriza cancelaciones.",
+                        view_payment_history: "Habilita el historial en Finanzas y el botón Ver del alumno. No requiere Control escolar.",
+                        download_payment_history: "Habilita el PDF de historial en Finanzas. No autoriza registrar pagos ni ver el historial web.",
+                        download_receipts: "Autoriza consultar comprobantes de pago de los campus asignados.",
+                        create_extra_tickets: "Requiere Registrar pagos y caja abierta en el campus del alumno. No autoriza cancelar ventas.",
+                        cancel_extra_tickets: "Cancelación de ventas: reservada a administración."
+                      };
+                    %>
+                    <% if (cashierPermissionNotes[key]) { %>
+                      <div class="form-text"><%= cashierPermissionNotes[key] %></div>
+                    <% } %>
+                  </div>
+
+                </div>
+
+              <% }) %>
+
+            </div>
+
+          </div>
+
+        </details>
+
+      <% }) %>
+
+    </div>
+
+  </div>
+
+  <div class="d-flex gap-2 mb-4">
+
+    <button type="submit"
+      class="btn btn-primary px-4">
+
+      Guardar cambios
+
+    </button>
+
+    <a href="/settings/users"
+      class="btn btn-outline-secondary">
+
+      Cancelar
+
+    </a>
+
+  </div>
+
+</form>
+
+<script>
+
+function selectAllPermissions(checked) {
+
+  document.querySelectorAll(
+    ".permission-checkbox"
+  ).forEach(input => {
+
+    input.checked = checked;
+
+  });
+
+  updatePermissionCounter();
+
+}
+
+function selectGroup(group, checked) {
+
+  document.querySelectorAll(
+    '.permission-checkbox[data-group="' + group + '"]'
+  ).forEach(input => {
+
+    input.checked = checked;
+
+  });
+
+  updatePermissionCounter();
+
+}
+
+function updatePermissionCounter() {
+
+  const inputs = document.querySelectorAll(
+    ".permission-checkbox"
+  );
+
+  const selected = document.querySelectorAll(
+    ".permission-checkbox:checked"
+  );
+
+  document.getElementById(
+    "permissionCounter"
+  ).textContent =
+    selected.length + " de " +
+    inputs.length + " permisos seleccionados";
+
+  const groups = new Set(
+    Array.from(inputs).map(
+      input => input.dataset.group
+    )
+  );
+
+  groups.forEach(group => {
+
+    const groupInputs = document.querySelectorAll(
+      '.permission-checkbox[data-group="' + group + '"]'
+    );
+
+    const groupSelected = Array.from(
+      groupInputs
+    ).filter(input => input.checked).length;
+
+    const counter = document.getElementById(
+      "group_count_" + group
+    );
+
+    if (counter) {
+
+      counter.textContent =
+        groupSelected + "/" + groupInputs.length;
+
+    }
+
+    const master = document.getElementById(
+      "select_group_" + group
+    );
+
+    if (master) {
+
+      master.checked =
+        groupSelected === groupInputs.length;
+
+      master.indeterminate =
+        groupSelected > 0 &&
+        groupSelected < groupInputs.length;
+
+    }
+
+  });
+
+}
+
+updatePermissionCounter();
+
+</script>
