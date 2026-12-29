@@ -51,6 +51,8 @@
     <section class="page-heading">
       <h1>Mis pagos</h1>
       <p>Consulta todos los abonos registrados para tu graduación.</p>
+      <a href="/portal/payment-reports" style="display:inline-block;color:#5025ae;font-weight:600;margin-top:10px">¿Un pago no aparece? Envía una aclaración a Administración General</a>
+      <p><a href="/portal/password" style="color:#5025ae">Cambiar mi contraseña</a></p>
     </section>
 
     <article class="student-card">
@@ -76,6 +78,7 @@
       <div class="summary-card balance"><span class="summary-title"><%= Number(totals.balance || 0) < 0 ? "Saldo a favor" : "Saldo pendiente" %></span><h3>$<%= Math.abs(Number(totals.balance || 0)).toLocaleString("es-MX", {minimumFractionDigits:2,maximumFractionDigits:2}) %></h3></div>
     </section>
 
+    <% if(student.billing_active===true && totals.balance<=0 && student.graduation_active!==false && student.graduation_status!=="REFUNDED"){ %><p><a href="/portal/settlement.pdf" style="font-weight:600;color:#5025ae">Descargar constancia de liquidación</a></p><% } %>
     <section class="payments-history-section">
       <div class="payments-history-header">
         <div><h2>Historial de pagos</h2><p>Todos los movimientos registrados en tu cuenta.</p></div>

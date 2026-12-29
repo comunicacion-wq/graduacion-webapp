@@ -87,7 +87,10 @@
       <div class="alert alert-warning">Abre caja del campus antes de vender boletos extra.
         <a href="/cash/open?campus=<%= student.campus_id %>" class="btn btn-primary">Abrir caja</a>
       </div>
+    <% } else if(!tariffQuote?.rule){ %>
+      <div class="alert alert-warning">No hay una tarifa vigente para este alumno. Consulta a Administración General. <a href="/finance/promotions">Ver promociones</a></div>
     <% } else { %>
+    <div class="alert alert-info"><strong><%= tariffQuote.rule.label %></strong><div style="white-space:pre-wrap"><%= tariffQuote.rule.description %></div><a href="/finance/promotions">Ver tarifas y promociones</a></div>
     <div class="alert alert-success">Caja CC-<%= String(openCashBox.id).padStart(8,"0") %></div>
     <form
       method="POST"
@@ -96,6 +99,7 @@
     >
       <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
       <input type="hidden" name="request_key" value="<%= paymentRequestKey %>">
+      <input type="hidden" name="tariff_id" value="<%= tariffQuote.rule.id %>">
       <input type="hidden" name="cash_box_id" value="<%= openCashBox.id %>">
 
       <div class="row g-3">
@@ -132,14 +136,15 @@
             type="number"
             id="unit_price"
             name="unit_price"
-            value="200"
+            value="<%= Number(tariffQuote.rule.unit_price).toFixed(2) %>"
+            readonly
             min="0.01"
             step="0.01"
             required
           >
 
           <div class="form-text">
-            Precio inicial $200. Registra el precio unitario realmente cobrado.
+            Tarifa fijada por Administración General. No se puede modificar desde caja.
           </div>
 
         </div>

@@ -140,6 +140,14 @@
   </select>
 </div>
 <div class="col-12 col-md-3">
+  <select class="form-select" name="opening">
+    <option value="">Primer abono (Todos)</option>
+    <option value="WITH" <%= filters.opening==="WITH"?"selected":"" %>>Con primer abono</option>
+    <option value="WITHOUT" <%= filters.opening==="WITHOUT"?"selected":"" %>>Sin primer abono</option>
+    <option value="ELIGIBLE" <%= filters.opening==="ELIGIBLE"?"selected":"" %>>Cumple apertura de promoción</option>
+  </select>
+</div>
+<div class="col-12 col-md-3">
     <input class="form-control" name="q" placeholder="Buscar (nombre/teléfono)" value="<%= filters.q || '' %>">
   </div>
 
@@ -147,7 +155,7 @@
     <button class="btn btn-secondary" type="submit">Filtrar</button>
   </div>
 </form>
-<% if (user.role === "ADMIN" && filters.status !== "GRADUATED") { %>
+<% if (user.role === "ADMIN" && filters.status !== "GRADUATED" && !filters.opening) { %>
 <form method="POST" action="/students/graduate-filtered"
       onsubmit="return confirm('¿Seguro que deseas egresar todos los alumnos filtrados por periodo y año?');"
       class="mb-3 d-flex justify-content-end gap-2">
@@ -317,6 +325,13 @@
 
 <% } %>
               <div class="text-muted small"><%= s.phone_e164 %></div>
+              <% if(s.firstPayment){ %>
+                <span class="badge bg-success">PRIMER ABONO REGISTRADO</span>
+                <div class="small"><%= s.firstPayment.dateLabel %> · $<%= Number(s.firstPayment.amount).toFixed(2) %></div>
+                <div class="small text-muted"><%= s.firstPayment.folio %> · <%= s.firstPayment.receiver %></div>
+                <% s.openingPromotions.forEach(label=>{ %><span class="badge bg-primary mt-1">Cumple apertura: <%= label %></span><% }) %>
+                <% if(s.openingRuleCount&&!s.openingPromotions.length){ %><span class="badge bg-warning text-dark mt-1">NO CUMPLE APERTURA DE PROMOCIÓN</span><% } %>
+              <% }else{ %><span class="badge bg-secondary">SIN PRIMER ABONO CONFIRMADO</span><% } %>
             </td>
             <td><%= s.campus_name || '' %></td>
             <td><%= s.shift_name || '' %></td>
@@ -368,7 +383,7 @@
     🎟️ Boletos extra
   </a>
 <% } %>
-    <% if ((user.role === "ADMIN" || user.permissions?.activate_billing === true)) { %>
+    <% if (user.role === "ADMIN" || (!s.billing_active && user.permissions?.activate_billing === true)) { %>
 <button
       type="submit"
       formaction="/students/<%= s.id %>/toggle-billing"

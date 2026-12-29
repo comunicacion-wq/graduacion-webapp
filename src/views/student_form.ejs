@@ -116,6 +116,7 @@
     </select>
   </div>
 
+  <% if(canSetDiscount){ %>
   <div class="col-12">
     <hr>
     <h5>Descuento (en pesos)</h5>
@@ -131,6 +132,7 @@
     <input class="form-control" name="discount_reason" value="<%= student.discount_reason || '' %>">
   </div>
 
+  <% } %>
   <div class="col-12 d-flex gap-2">
 <hr class="my-4">
 
@@ -157,12 +159,12 @@
       id="portal_password_preview"
       class="form-control"
       readonly
-      value="itccteama">
+      value="Individual al guardar">
     <input
       type="hidden"
       name="portal_password"
       id="portal_password"
-      value="itccteama">
+      value="">
   </div>
 </div>
 
@@ -208,8 +210,8 @@
     usernamePreview.value = usernameBase;
     usernameHidden.value = usernameBase;
 
-    passwordPreview.value = "itccteama";
-    passwordHidden.value = "itccteama";
+    passwordPreview.value = "Individual al guardar";
+    passwordHidden.value = "";
   }
 
   document.addEventListener("DOMContentLoaded", () => {

@@ -499,6 +499,9 @@ const navIcon = key =>
 const menu = [
   ["Dashboard","/","dashboard","dashboard",can("view_dashboard") && can("view_financial_indicators") && can("view_graduation_statistics")],
   ["Control escolar","/students","students","school",can("view_students") && can("view_payments")],
+  ["Control financiero","/finance/control","finance_center","finance",isAdmin],
+  ["Tarifas y promociones","/settings/tariffs","tariffs","settings",isAdmin],
+  ["Promociones","/finance/promotions","promotions","finance",!isAdmin && user?.role==="CAJERO" && can("create_extra_tickets")],
   ["Finanzas","/finance/collect","payments","finance",can("view_finances") || can("view_payments") || can("create_payments") || can("view_payment_history") || can("download_payment_history")],
   ["Rastreo de comprobantes","/finance/trace","trace","file",isAdmin],
   [isAdmin ? "Cortes de caja" : "Mi caja","/cash","cash","finance",isAdmin || (user?.role === "CAJERO" && can("create_payments"))],

@@ -67,8 +67,8 @@ export async function prepareStaffAccounts() {
   } finally { c.release(); }
 }
 
-export async function registerHistoryIssue(data, bytes) {
-  await q(`INSERT INTO itcc_history_issues(code,history_folio,student_id,student_name,campus_id,campus_name,actor_user_id,actor_username,actor_name,actor_department,generated_at,total_due,total_paid,balance,sha256,pdf_bytes)
+export async function registerHistoryIssue(data, bytes, query=q) {
+  await query(`INSERT INTO itcc_history_issues(code,history_folio,student_id,student_name,campus_id,campus_name,actor_user_id,actor_username,actor_name,actor_department,generated_at,total_due,total_paid,balance,sha256,pdf_bytes)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, [
     data.code,data.folio,data.student.id,data.student.full_name,data.student.campus_id,data.student.campus_name || "Sin campus",
     data.actor.id,data.actor.username || null,data.actor.name,data.actor.department,data.generatedAt,

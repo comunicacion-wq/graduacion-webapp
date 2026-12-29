@@ -16,7 +16,8 @@ import { fileURLToPath } from "url";
 import { v2 as cloudinary } from "cloudinary";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
 import { q, pool } from "./db.js";
-import { prepareCashControl, cashCsrf, registerPayment, registerExtraSale, cancelCashExtraSale, registerCashControl, findOpenCashBox, listStudentPayments } from "./cash_control.js";
+import { prepareFinanceCenter, registerFinanceCenter, annotateStudents, openingFilter, getTariffQuote, makeVerification, archiveVerification, financeTransaction } from "./finance_center.js";
+import { prepareCashControl, getCenterCashRows, getReceipt, getExtraReceipt, cashCsrf, registerPayment, registerExtraSale, cancelCashExtraSale, registerCashControl, findOpenCashBox, listStudentPayments } from "./cash_control.js";
 import {
   registerPhysicalDeliveries,
   ensureDeliveryTables
@@ -2091,6 +2092,7 @@ const filters = {
   status: req.query.status || "",
   refund_status: req.query.refund_status || "",
   portal_status: req.query.portal_status || "",
+  opening: ["WITH","WITHOUT","ELIGIBLE"].includes(req.query.opening)?req.query.opening:"",
   q: req.query.q || ""
 };
   const cats = { ...(await catalogs()), ...(await academicHistoryCatalogs(listUser)) };
@@ -2111,6 +2113,7 @@ const groups = await q(`
   const where = scope.where || "WHERE TRUE";
   const params = scope.params;
 const queryParams = [...params];
+const openingCondition=openingFilter(filters.opening);
 
 let refundCondition = "";
 
@@ -2202,6 +2205,7 @@ LEFT JOIN (
 ${where}
 ${refundCondition}
 ${portalCondition}
+${openingCondition}
 ORDER BY s.created_at DESC
 LIMIT 500
     `,
@@ -2238,6 +2242,7 @@ const summaryResult = await q(
 ${where}
 ${refundCondition}
 ${portalCondition}
+${openingCondition}
 `,
   queryParams
 );
@@ -2270,6 +2275,7 @@ const packageResult = await q(
 ${where}
 ${refundCondition}
 ${portalCondition}
+${openingCondition}
 
 AND COALESCE(s.billing_active, false) = true
 
@@ -2291,11 +2297,12 @@ const packageSummary = cats.packages.map(pkg => {
   };
 
 });
+  const annotatedStudents = await annotateStudents(s.rows);
   const body = await new Promise((resolve, reject) => {
 res.render("students_list", {
   ...cats,
   filters,
-  students: s.rows,
+  students: annotatedStudents,
   grades: grades.rows,
   groups: groups.rows,
   totalFiltered,
@@ -2631,7 +2638,7 @@ billing_active: false
     student.campus_id = req.session.user.campuses[0];
   }
   const body = await new Promise((resolve, reject) => {
-    res.render("student_form", { mode:"new", action:"/students/new", student, ...cats }, (err, html) => err ? reject(err) : resolve(html));
+    res.render("student_form", { mode:"new", action:"/students/new", student, canSetDiscount:req.session.user.role==="ADMIN", ...cats }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Nuevo alumno", active:"students", body });
 });
@@ -2644,46 +2651,33 @@ function randomPassword(len=10) {
 }
 
 async function createStudentAccountAndSend(req, studentId) {
-  // create username=phone, random temp password
-  const { student, totals } = (await getStudentTotals(studentId));
-const parts = (student.full_name || "").toLowerCase().trim().split(/\s+/);
-const nombre = parts[0] || "";
-const apellido = parts[1] || "";
+  const result=await financeTransaction(async c=>{
+    const locked=(await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId])).rows[0];
+    if(!locked)throw new Error("Alumno no encontrado");
+    const {student}=await getStudentTotals(studentId,c.query.bind(c));
+    const parts=(student.full_name||"").toLowerCase().trim().split(/\s+/);
+    const base=((parts[0]||"")+(parts[1]||"").substring(0,2)).replace(/[^a-z0-9]/g,"")||"alumno"+studentId;
+    const temp=crypto.randomBytes(14).toString("base64url");
+    const hash=await bcrypt.hash(temp,12);
+    const existing=(await c.query("SELECT u.id,u.username FROM student_accounts sa JOIN users u ON u.id=sa.user_id AND u.role='STUDENT' WHERE sa.student_id=$1 FOR UPDATE OF u",[studentId])).rows[0];
+    let username,userId;
+    if(existing){
+      if(req.session.user.role!=="ADMIN")throw new Error("Solo Administración General restablece cuentas existentes.");
+      username=existing.username;userId=existing.id;
+      await c.query("UPDATE users SET password_hash=$1,active=true,must_change_password=true,auth_version=auth_version+1 WHERE id=$2 AND role='STUDENT'",[hash,userId]);
+    }else{
+      for(let i=0;i<1000&&!userId;i++){
+        username=base+(i?String(i):"");
+        const row=(await c.query("INSERT INTO users(username,password_hash,role,must_change_password) VALUES($1,$2,'STUDENT',true) ON CONFLICT(username) DO NOTHING RETURNING id",[username,hash])).rows[0];
+        if(row)userId=row.id;
+      }
+      if(!userId)throw new Error("No se pudo reservar cuenta del alumno.");
+      await c.query("INSERT INTO student_accounts(student_id,user_id) VALUES($1,$2)",[studentId,userId]);
+    }
+    return {username,temp,student};
+  });
+  const {username,temp,student}=result;
 
-let baseUsername = (nombre + apellido.substring(0, 2))
-  .replace(/[^a-z0-9]/g, "")
-  .trim();
-
-if (!baseUsername) {
-  baseUsername = `alumno${studentId}`;
-}
-
-let username = baseUsername;
-let counter = 1;
-
-while (true) {
-  const exists = await q(`SELECT id FROM users WHERE username=$1`, [username]);
-  if (!exists.rows[0]) break;
-  username = `${baseUsername}${counter}`;
-  counter++;
-}
-
-const temp = "itccteama";
-  const hash = await bcrypt.hash(temp, 10);
-
-  // create user if not exists
-  let u = await q(`SELECT id FROM users WHERE username=$1`, [username]);
-  let userId;
-  if (!u.rows[0]) {
-    const ins = await q(`INSERT INTO users(username,password_hash,role) VALUES ($1,$2,'STUDENT') RETURNING id`, [username, hash]);
-    userId = ins.rows[0].id;
-  } else {
-    userId = u.rows[0].id;
-    await q(`UPDATE users SET password_hash=$1, active=true WHERE id=$2`, [hash, userId]);
-  }
-  await q(`INSERT INTO student_accounts(student_id, user_id) VALUES ($1,$2)
-           ON CONFLICT (student_id) DO UPDATE SET user_id=EXCLUDED.user_id`, [studentId, userId]);
- 
 const link = `${process.env.APP_BASE_URL}/portal/login`;
 
 const phone = (student.phone_e164 || "").replace("+", "").trim();
@@ -2707,7 +2701,7 @@ const whatsappLink = phone
   : null;
 await q(
   `INSERT INTO message_log(student_id,to_phone_e164,type,body,status) VALUES ($1,$2,$3,$4,$5)`,
-  [studentId, student.phone_e164, "CREDENCIALES", body, whatsappLink ? "PENDING_MANUAL" : "NO_PHONE"]
+  [studentId, student.phone_e164, "CREDENCIALES", "Se generó contraseña temporal individual. Por seguridad no se guarda la contraseña en la bitácora.", whatsappLink ? "PENDING_MANUAL" : "NO_PHONE"]
 );
 
 await audit(req, "SEND_CREDENTIALS", "STUDENT", studentId, { to: student.phone_e164 });
@@ -2729,6 +2723,7 @@ app.post("/students/new",
   requireRole("ADMIN","CAJERO"), requirePermission("assign_packages"), requirePermission("create_students"),
   async (req,res) => {
   const b = req.body;
+  if(req.session.user.role!=="ADMIN"&&(Number(b.discount_amount||0)!==0||String(b.discount_reason||"").trim())) return res.status(403).send("Solo Administración General puede autorizar descuentos.");
   const billingActive = b.billing_active === "1";
   if (billingActive && !hasPermission(req.session.user, "activate_billing")) return res.status(403).send("No autorizado para activar cobranza.");
 
@@ -3310,11 +3305,12 @@ app.get("/students/:id",
   if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).map(Number).includes(Number(student.campus_id))) {
     return res.status(403).send("No autorizado");
   }
+  const [annotatedStudent]=await annotateStudents([student]);
   const pay=await listStudentPayments(studentId);
   const payments=pay.map(r=>({...r,created_at_fmt:dayjs(r.created_at).format("DD/MM/YYYY HH:mm")}));
 
   const body = await new Promise((resolve, reject) => {
-    res.render("student_view", { student, totals, payments, user: req.session.user }, (err, html) => err ? reject(err) : resolve(html));
+    res.render("student_view", { student: annotatedStudent, totals, payments, user: req.session.user }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Alumno", active:"students", body });
 });
@@ -3500,6 +3496,7 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN","CAJERO"
     };
 
     const openCashBox = await findOpenCashBox(req.session.user.id,student.campus_id);
+    const tariffQuote=await getTariffQuote(studentId);
     const body = await new Promise((resolve, reject) => {
 
      res.render(
@@ -3512,7 +3509,7 @@ app.get("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN","CAJERO"
     canCancel: req.session.user.role === "ADMIN",
     cashCsrf: cashCsrf(req),
     paymentRequestKey: crypto.randomUUID(),
-    openCashBox
+    openCashBox, tariffQuote
   },
         (err, html) => {
           if (err) return reject(err);
@@ -3791,6 +3788,11 @@ app.post("/students/:id/toggle-billing", requireAuth, requireRole("ADMIN","CAJER
   }
 
   const current = !!student.rows[0].billing_active;
+  if(req.session.user.role!=="ADMIN"){
+    if(current)return res.status(403).send("Solo Administración General puede desactivar cobranza.");
+    await q("UPDATE students SET billing_active=true WHERE id=$1 AND billing_active IS NOT TRUE",[studentId]);
+    return res.redirect("/students");
+  }
 
   await q(
     `UPDATE students
@@ -3842,7 +3844,7 @@ app.post("/students/activate-billing-with-payments", requireAuth, requireRole("A
 });
 app.get("/students/:id/edit",
   requireAuth,
-  requireRole("ADMIN","CAJERO"),
+  requireRole("ADMIN"),
   requirePermission("edit_students"),
   async (req,res) => {
   const studentId = Number(req.params.id);
@@ -3855,14 +3857,14 @@ app.get("/students/:id/edit",
     return res.status(403).send("No autorizado");
   }
   const body = await new Promise((resolve, reject) => {
-    res.render("student_form", { mode:"edit", action:`/students/${studentId}/edit`, student, ...cats }, (err, html) => err ? reject(err) : resolve(html));
+    res.render("student_form", { mode:"edit", action:`/students/${studentId}/edit`, student, canSetDiscount:true, ...cats }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Editar alumno", active:"students", body });
 });
 
 app.post("/students/:id/edit",
   requireAuth,
-  requireRole("ADMIN","CAJERO"),
+  requireRole("ADMIN"),
   requirePermission("edit_students"),
   async (req,res) => {
   const studentId = Number(req.params.id);
@@ -4186,8 +4188,9 @@ if (userIds.length) {
 });
 app.post("/students/:id/resend-credentials", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const studentId = Number(req.params.id);
-  await createStudentAccountAndSend(req, studentId);
-  flash(req,"success","Credenciales reenviadas (o simulado).");
+  const reset=await createStudentAccountAndSend(req, studentId);
+  if(reset.whatsappLink)return res.redirect(reset.whatsappLink);
+  flash(req,"warning","Se restableció la cuenta, pero no tiene teléfono. Configura un teléfono verificado para entregar credenciales.");
   res.redirect(`/students/${studentId}`);
 });
 
@@ -4784,7 +4787,7 @@ app.get("/audit", requireAuth, requireRole("ADMIN"), async (req,res) => {
 // Cancel payment (ADMIN direct; cajeros use requests)
 app.post("/payments/:id/cancel",
   requireAuth,
-  requireRole("ADMIN", "CAJERO"),
+  requireRole("ADMIN"),
   requirePermission("cancel_payments"),
   async (req,res) => {
 
@@ -4836,7 +4839,7 @@ app.post("/payments/:id/cancel",
     String(req.body.reason || "").trim() ||
     "Cancelado por usuario autorizado";
 
-  const updated = await q(`
+  const updated = await financeTransaction(async c=>{await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId]);return c.query(`
     UPDATE payments
     SET
       status = 'CANCELED',
@@ -4850,7 +4853,7 @@ app.post("/payments/:id/cancel",
     user.id,
     reason,
     paymentId
-  ]);
+  ]);});
 
   if (!updated.rows.length) {
     return res.status(409).send(
@@ -5107,13 +5110,20 @@ app.get("/requests/new", requireAuth, requireRole("CAJERO"), requirePermission("
 app.post("/requests/new", requireAuth, requireRole("CAJERO"), requirePermission("view_requests"), requirePermission("create_requests"), async (req,res) => {
   const { student_id, request_type, payload, reason } = req.body;
   let payloadObj = {};
-  try { payloadObj = JSON.parse(payload || "{}"); } catch { payloadObj = {}; }
+  try { payloadObj = JSON.parse(payload || "{}"); } catch { return res.status(400).send("Solicitud inválida."); }
+  if(!String(reason||"").trim()||String(reason).length>1000)return res.status(400).send("Indica un motivo (máximo 1000 caracteres).");
 
+  if(!["CANCEL_PAYMENT","CORRECT_PAYMENT","CHANGE_PACKAGE","APPLY_DISCOUNT"].includes(request_type))return res.status(400).send("Tipo de solicitud inválido.");
   const studentId = Number(student_id);
   const info = await getStudentTotals(studentId);
   if (!info) return res.status(404).send("No encontrado");
   if (!(req.session.user.campuses||[]).includes(info.student.campus_id)) return res.status(403).send("No autorizado");
 
+  if(request_type==="CANCEL_PAYMENT"){
+    const p=await q("SELECT id FROM payments WHERE id=$1 AND student_id=$2 AND status='CONFIRMED'",[Number(payloadObj.payment_id)||0,studentId]);
+    if(!p.rows.length)return res.status(400).send("El folio no corresponde a un pago válido de este alumno.");
+    payloadObj={payment_id:Number(payloadObj.payment_id)};
+  }
   const ins = await q(
     `INSERT INTO change_requests(requested_by,campus_id,student_id,request_type,payload,reason)
      VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
@@ -5172,71 +5182,30 @@ app.get("/requests/:id", requireAuth, requireRole("ADMIN","CAJERO"), requirePerm
   render(req,res,"layout", { title:`Solicitud #${id}`, active:"requests", body });
 });
 
-async function executeApprovedRequest(req, r) {
-  // Execute minimal supported actions for MVP:
-  // CANCEL_PAYMENT: payload {payment_id}
-  if (r.request_type === "CANCEL_PAYMENT") {
-    const paymentId = Number(r.payload.payment_id);
-    const p = await q(`SELECT * FROM payments WHERE id=$1 AND student_id=$2`, [paymentId, r.student_id]);
-    if (!p.rows[0]) throw new Error("Pago no encontrado para cancelar");
-    await q(
-      `UPDATE payments SET status='CANCELED', canceled_by=$1, canceled_at=NOW(), cancel_reason=$2 WHERE id=$3`,
-      [req.session.user.id, `Aprobado por admin. Solicitud #${r.id}`, paymentId]
-    );
-    await audit(req, "APPROVE_CANCEL_PAYMENT", "PAYMENT", paymentId, { request_id: r.id, amount: p.rows[0].amount });
-    // Send correction to student with current balance
-    const info = await getStudentTotals(r.student_id);
-    const tpl = await getTemplate("CORRECCION");
-    const body = applyVars(tpl.body, {
-      "{NOMBRE}": info.student.full_name,
-      "{PAQUETE}": info.student.package_name,
-      "${TOTAL}": info.totals.total_due.toFixed(2),
-      "${ABONADO}": info.totals.total_paid.toFixed(2),
-      "${SALDO}": Math.max(0, info.totals.balance).toFixed(2)
-    });
-    await q(
-      `INSERT INTO message_log(student_id,to_phone_e164,type,body,status) VALUES ($1,$2,$3,$4,$5)`,
-     [r.student_id, info.student.phone_e164, "CORRECCION", body, "MANUAL"]
-    );
-  }
-}
-
 app.post("/requests/:id/decide", requireAuth, requireRole("ADMIN"), async (req,res) => {
-  const id = Number(req.params.id);
-  const decision = req.body.decision; // APPROVE/REJECT
-  if (!["APPROVE","REJECT"].includes(decision)) return res.status(400).send("Decision invalida");
-  const note = req.body.decision_note || "";
-  const rr = await q(`SELECT * FROM change_requests WHERE id=$1`, [id]);
-  const r = rr.rows[0];
-  if (!r) return res.status(404).send("No encontrado");
-  if (r.status !== "PENDING") {
-    flash(req,"warning","Esta solicitud ya fue decidida.");
-    return res.redirect(`/requests/${id}`);
-  }
-
-  if (decision === "APPROVE") {
-    await q(
-      `UPDATE change_requests SET status='APPROVED', decided_by=$1, decided_at=NOW(), decision_note=$2 WHERE id=$3`,
-      [req.session.user.id, note, id]
-    );
-    await audit(req, "APPROVE_REQUEST", "REQUEST", id, {});
-    try {
-      await executeApprovedRequest(req, { ...r, id });
-    } catch (e) {
-      flash(req,"danger",`Solicitud aprobada pero falló la ejecución: ${e.message}`);
-      return res.redirect(`/requests/${id}`);
-    }
-    flash(req,"success","Solicitud aprobada y aplicada.");
-  } else {
-    await q(
-      `UPDATE change_requests SET status='REJECTED', decided_by=$1, decided_at=NOW(), decision_note=$2 WHERE id=$3`,
-      [req.session.user.id, note, id]
-    );
-    await audit(req, "REJECT_REQUEST", "REQUEST", id, {});
-    flash(req,"info","Solicitud rechazada.");
-  }
-
-  res.redirect(`/requests/${id}`);
+  const id=Number(req.params.id),decision=req.body.decision,note=String(req.body.decision_note||"").trim();
+  if(!Number.isSafeInteger(id)||id<=0||!["APPROVE","REJECT"].includes(decision)||note.length>1000)return res.status(400).send("Decisión inválida.");
+  try{
+    const outcome=await financeTransaction(async c=>{
+      const r=(await c.query("SELECT * FROM change_requests WHERE id=$1 FOR UPDATE",[id])).rows[0];
+      if(!r||r.status!=="PENDING")return {message:"Solicitud no disponible o ya decidida.",type:"warning"};
+      const user=req.session.user;
+      if(decision==="APPROVE"&&r.request_type==="CANCEL_PAYMENT"){
+        await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[r.student_id]);
+        const p=(await c.query("UPDATE payments SET status='CANCELED',canceled_by=$1,canceled_at=NOW(),cancel_reason=$2 WHERE id=$3 AND student_id=$4 AND status='CONFIRMED' RETURNING id,amount",[user.id,"Aprobado por Administración General. Solicitud #"+id,Number(r.payload.payment_id),r.student_id])).rows[0];
+        if(!p)throw new Error("El pago no está vigente. No se modificó la solicitud.");
+        await c.query("INSERT INTO audit_log(actor_user_id,action,entity,entity_id,details) VALUES($1,$2,$3,$4,$5)",[user.id,"APPROVE_CANCEL_PAYMENT","PAYMENT",p.id,{request_id:id,amount:p.amount}]);
+        await c.query("INSERT INTO message_log(student_id,to_phone_e164,type,body,status) SELECT id,phone_e164,'CORRECCION',$2,'MANUAL' FROM students WHERE id=$1",[r.student_id,"Administración General autorizó la cancelación del pago PG-"+String(p.id).padStart(8,"0")+". Consulta el saldo vigente en el portal."]);
+      }else if(decision==="APPROVE"&&!["CORRECT_PAYMENT","CHANGE_PACKAGE","APPLY_DISCOUNT"].includes(r.request_type))throw new Error("Tipo de solicitud no reconocido.");
+      const manual=decision==="APPROVE"&&r.request_type!=="CANCEL_PAYMENT";
+      if(manual&&!note)throw new Error("Indica cómo autorizaste o aplicaste el ajuste. Estos cambios se realizan manualmente desde Administración General.");
+      await c.query("UPDATE change_requests SET status=$1,decided_by=$2,decided_at=NOW(),decision_note=$3 WHERE id=$4",[decision==="APPROVE"?"APPROVED":"REJECTED",user.id,note+(manual?" [Autorización administrativa; ajuste manual]":""),id]);
+      await c.query("INSERT INTO audit_log(actor_user_id,action,entity,entity_id,details) VALUES($1,$2,$3,$4,$5)",[user.id,decision+"_REQUEST","REQUEST",id,{manual,decision_note:note}]);
+      return {type:"success",message:decision==="REJECT"?"Solicitud rechazada.":manual?"Autorización registrada. El ajuste se realiza por separado desde Administración General.":"Solicitud aprobada y pago cancelado."};
+    });
+    flash(req,outcome.type,outcome.message);
+  }catch(e){console.error("ITCC solicitud:",e.message);flash(req,"danger","No se aplicó la solicitud. Revisa el estado del pago y la decisión.");}
+  res.redirect("/requests/"+id);
 });
 
 // Audit
@@ -5290,7 +5259,7 @@ app.get("/notifications", requireAuth, requireRole("ADMIN"), async (req,res) => 
   const body = await new Promise((resolve, reject) => {
     res.render("notifications", { pending: p, recent: r }, (err, html) => err ? reject(err) : resolve(html));
   });
-  render(req,res,"layout", { title:"Notificaciones", active:"dashboard", body });
+  render(req,res,"layout", { title:"Notificaciones", active:"dashboard", body:'<a class="btn btn-primary mb-3" href="/finance/control">Ver alertas financieras y aclaraciones</a>'+body });
 });
 // ==========================================
 // CONFIGURACION DE PUBLICACION DE BOLETOS
@@ -8073,7 +8042,7 @@ app.post("/settings/users/:id/edit", requireAuth, requireRole("ADMIN"), checkSta
     }
     await c.query(`UPDATE users SET username=$1,role=$2,active=$3,permissions=$4,staff_full_name=$5,staff_title=$6,
        password_hash=COALESCE($7,password_hash),
-       must_change_password=CASE WHEN $8 THEN $9 WHEN role<>$2 AND $9 THEN TRUE ELSE must_change_password END,
+       must_change_password=CASE WHEN $8 THEN ($9 OR $2='STUDENT') WHEN role<>$2 AND $9 THEN TRUE ELSE must_change_password END,
        auth_version=auth_version+CASE WHEN $8 OR role<>$2 OR username<>$1 THEN 1 ELSE 0 END WHERE id=$10`,
        [username.trim(),role,active==="true",permissions,profile.name,profile.title,hash,reset,isStaffRole(role),id]);
     await c.query("DELETE FROM user_campuses WHERE user_id=$1",[id]);
@@ -10498,7 +10467,8 @@ app.post("/portal/login", async (req,res) => {
   req.session.studentUser = {
     id: u.id,
     username: u.username,
-    student_id: link.student_id
+    student_id: link.student_id,
+    auth_version:Number(u.auth_version||0)
   };
 
   res.redirect("/portal");
@@ -10515,7 +10485,7 @@ async function requireStudentPortal(req, res, next) {
   try {
 
     const result = await q(`
-      SELECT u.id
+      SELECT u.id,u.auth_version,u.must_change_password
       FROM users u
       JOIN student_accounts sa
         ON sa.user_id = u.id
@@ -10525,7 +10495,7 @@ async function requireStudentPortal(req, res, next) {
         AND u.role = 'STUDENT'
     `, [user.id, user.student_id]);
 
-    if (!result.rows[0]) {
+    if (!result.rows[0]||Number(result.rows[0].auth_version||0)!==Number(user.auth_version||0)) {
 
       req.session.studentUser = null;
 
@@ -10533,6 +10503,11 @@ async function requireStudentPortal(req, res, next) {
 
     }
 
+    const route=req.path.replace(/\/+$/,"")||"/";
+    if(result.rows[0].must_change_password===true&&route!=="/portal/password"&&route!=="/portal/logout"){
+      if(req.method==="GET"||req.method==="HEAD")return res.redirect("/portal/password");
+      return res.status(409).send("Cambia tu contraseña temporal desde el portal antes de continuar.");
+    }
     next();
 
   } catch (err) {
@@ -13960,6 +13935,7 @@ if (!folio) {
     .status(500)
     .send("El alumno no tiene un folio asignado.");
 }
+const verification=await makeVerification({code,kind:"HE",originId:student.id,studentId:student.id,campusName:student.campus_name,generatedAt});
 const doc = new PDFDocument({
 
   size: "LETTER",
@@ -14264,12 +14240,13 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
     return y+h;
   };
   const emissionFooter=()=>{
+    doc.image(verification.qr,34,664,{width:62});
     doc.font("Helvetica-Bold").fontSize(8.5).fillColor(PURPLE)
-      .text("HISTORIAL EMITIDO POR: "+actor.name,40,668,{width:532,align:"center",height:22,ellipsis:true});
+      .text("HISTORIAL EMITIDO POR: "+actor.name,104,668,{width:468,align:"center",height:22,ellipsis:true});
     doc.font("Helvetica").fontSize(7.5).fillColor("#222222")
-      .text(actor.department+" | "+(student.campus_name||"Campus ITCC"),40,690,{width:532,align:"center",height:18,ellipsis:true});
+      .text(actor.department+" | "+(student.campus_name||"Campus ITCC"),104,690,{width:468,align:"center",height:18,ellipsis:true});
     doc.font("Helvetica-Bold").fontSize(8).fillColor(PURPLE)
-      .text("Código de emisión: "+code,40,710,{width:532,align:"center"});
+      .text("Código de emisión: "+code+" · Escanea el QR para verificar",104,710,{width:468,align:"center"});
     doc.rect(0,730,612,32).fill(DARK_PURPLE);
     doc.font("Helvetica").fontSize(7).fillColor("#FFFFFF")
       .text("ITCC Universidad y Preparatoria",40,742,{width:180,lineBreak:false});
@@ -14312,7 +14289,7 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
   }
   doc.end();
   const bytes=await pdfResult;
-  await registerHistoryIssue({code,folio,student,totals,actor,generatedAt},bytes);
+  await financeTransaction(async c=>{const query=c.query.bind(c);await registerHistoryIssue({code,folio,student,totals,actor,generatedAt},bytes,query);await archiveVerification(query,verification,bytes);});
   res.setHeader("Content-Type","application/pdf");
   res.setHeader("X-Content-Type-Options","nosniff");
   res.setHeader("Content-Disposition",`attachment; filename="historial-pagos-${folio}-${code}.pdf"`);
@@ -14891,8 +14868,44 @@ app.post(
     }
   }
 );
+// Constancia de liquidación exclusivamente del paquete; no acredita extras.
+async function issueSettlement(req,res,studentId,actor){
+  if(!actor.name)return res.status(409).send("Registra el nombre completo del emisor.");
+  try{
+    const output=await financeTransaction(async c=>{
+      await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId]);
+      const query=c.query.bind(c),info=await getStudentTotals(studentId,query);
+      if(!info)return null;
+      const {student,totals}=info;
+      if(actor.id&&req.session.user.role==="CAJERO"&&!req.session.user.campuses.map(Number).includes(Number(student.campus_id)))return null;
+      if(student.billing_active!==true||student.graduation_active===false||student.graduation_status==="REFUNDED"||!student.package_id||totals.balance>0)return null;
+      const code="LQ-"+String((await query("SELECT nextval('itcc_settlement_issue_seq')::text AS n")).rows[0].n).padStart(6,"0");
+      const generatedAt=new Date(),verification=await makeVerification({code,kind:"LQ",originId:student.id,studentId:student.id,campusName:student.campus_name,status:"LIQUIDADO",generatedAt});
+      const doc=new PDFDocument({size:"LETTER",margin:42}),chunks=[];
+      const pdf=new Promise((ok,no)=>{doc.on("data",v=>chunks.push(v));doc.once("end",()=>ok(Buffer.concat(chunks)));doc.once("error",no);});pdf.catch(()=>{});
+      const mx=n=>Number(n).toLocaleString("es-MX",{style:"currency",currency:"MXN"});
+      doc.font("Helvetica-Bold").fontSize(20).fillColor("#35106B").text("Universidad y Preparatoria ITCC");
+      doc.fontSize(16).text("CONSTANCIA DE LIQUIDACIÓN DEL PAQUETE").moveDown(.5);
+      doc.fontSize(11).font("Helvetica").fillColor("#17003E").text("Folio: "+code+" · "+new Intl.DateTimeFormat("es-MX",{dateStyle:"long",timeStyle:"short",timeZone:"America/Matamoros"}).format(generatedAt)).moveDown();
+      for(const [label,value] of [["Alumno",student.full_name],["Campus",student.campus_name],["Periodo",(student.period_name||"")+" / "+(student.grad_year||"")],["Paquete",student.package_name],["Total del paquete",mx(totals.total_due)],["Total abonado",mx(totals.total_paid)],["Saldo",totals.balance<0?"A favor "+mx(-totals.balance):mx(totals.balance)]])doc.text(label+": "+String(value||"—"));
+      doc.moveDown().font("Helvetica-Bold").fontSize(15).fillColor("#16803b").text("PAQUETE LIQUIDADO AL EMITIR").moveDown();
+      doc.font("Helvetica").fontSize(10).fillColor("#17003E").text("No incluye boletos extra. El estado de este documento debe verificarse en el portal.");
+      doc.moveDown().font("Helvetica-Bold").text("Emitido por: "+actor.name).font("Helvetica").text(actor.department+" · "+(student.campus_name||"ITCC"));
+      doc.moveDown();doc.image(verification.qr,{width:82});doc.text("Escanea el QR para verificar el folio en portalitcc.com.");
+      doc.end();const bytes=await pdf;
+      await archiveVerification(query,verification,bytes,true);
+      if(actor.id)await query("INSERT INTO audit_log(actor_user_id,action,entity,entity_id,details) VALUES($1,'ISSUE_SETTLEMENT','STUDENT',$2,$3)",[actor.id,student.id,{code,total_due:totals.total_due,total_paid:totals.total_paid}]);
+      return {code,bytes};
+    });
+    if(!output)return res.status(409).send("La constancia no está disponible para este expediente.");
+    res.set("Cache-Control","private, no-store").set("X-Content-Type-Options","nosniff").type("application/pdf").attachment("constancia-"+output.code+".pdf").send(output.bytes);
+  }catch(e){console.error("ITCC liquidación:",e.message);if(!res.headersSent)res.status(500).send("No se pudo emitir la constancia.");}
+}
+app.get("/students/:id/settlement.pdf",requireAuth,requireRole("ADMIN","CAJERO"),requirePermission("download_settlement"),requireStudentCampus,(req,res)=>issueSettlement(req,res,Number(req.params.id),staffIdentity(req.session.user)));
+app.get("/portal/settlement.pdf",requireStudentPortal,(req,res)=>issueSettlement(req,res,Number(req.session.studentUser.student_id),{id:null,name:"Portal estudiantil (emisión automática)",department:"Sistema de Graduación ITCC"}));
 // Módulo de comprobantes y cortes de caja (independiente del historial y boletos).
 registerCashControl(app, render, requireStudentPortal);
+registerFinanceCenter(app,render,requireStudentPortal,{cashRows:getCenterCashRows,getReceipt,getExtraReceipt,getTotals:getStudentTotals});
 
 const port = process.env.PORT || 3000;
 
@@ -14926,6 +14939,8 @@ try {
 // Identidad y contraseñas deben quedar disponibles antes de aceptar solicitudes.
 await prepareStaffAccounts();
 console.log("ITCC identidad institucional y trazabilidad preparadas.");
+await prepareFinanceCenter();
+console.log("ITCC v3.0: tarifas, apertura, alertas, aclaraciones y QR preparados.");
 try {
   await prepareCashControl();
 } catch (err) {

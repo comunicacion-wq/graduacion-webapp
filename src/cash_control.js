@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { pool, q } from "./db.js";
 import { requireAuth, requireRole, hasPermission } from "./security.js";
+import { getTariffQuote, lockTariffs, makeVerification, archiveVerification } from "./finance_center.js";
 import { staffIdentity } from "./staff_accounts.js";
 
 let ready = false;
@@ -346,7 +347,7 @@ function safe(fn){
     }catch(e){
       if(!(e instanceof UserError)) console.error("ITCC control de caja:",e);
       if(res.headersSent){res.destroy();return;}
-      res.status(e.status || 500).type("text/plain").send(e instanceof UserError?e.message:"No se pudo completar la operación. Verifica el estado en el sistema antes de volver a intentar.");
+      res.status(e.status || 500).type("text/plain").send((e instanceof UserError||e.publicMessage)?(e.publicMessage||e.message):"No se pudo completar la operación. Verifica el estado en el sistema antes de volver a intentar.");
     }
   };
 }
@@ -393,8 +394,10 @@ export const registerPayment = safe(async (req,res)=>{
     // Generación y conservación real del PDF en la misma transacción que el abono.
     // Si falla la generación/guardado, no se confirma el pago ni su movimiento.
     const original={...snapshot,payment_status:"CONFIRMED",tracked:true,total_paid_after:totals.paid,balance_after:(remaining/100).toFixed(2)};
-    const bytes=await receiptBytes(original);
-    await c.query("INSERT INTO itcc_cash_receipt_files(payment_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,3)",[pid,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
+    const verification=await makeVerification({code:folio("PG",pid),kind:"PG",originId:pid,studentId,campusName:snapshot.campus_name,amount:paid,status:"CONFIRMED"});
+    const bytes=await receiptBytes(original,null,verification);
+    await archiveVerification(c.query.bind(c),verification,bytes);
+    await c.query("INSERT INTO itcc_cash_receipt_files(payment_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,4)",[pid,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
     const message=paymentMessage(s.full_name,paid,pid,totals.paid,remaining);
     await log(c,u,"CREATE_PAYMENT","PAYMENT",pid,{student_id:studentId,amount:Number(paid),method,folio:folio("PG",pid)});
     await c.query("INSERT INTO message_log(student_id,to_phone_e164,type,body,status) VALUES($1,$2,$3,$4,$5)",[studentId,s.phone_e164,"ABONO",message,s.phone_e164?"PENDING_MANUAL":"NO_PHONE"]);
@@ -406,9 +409,8 @@ export const registerExtraSale = safe(async(req,res)=>{
   checkCsrf(req); const u=req.session.user;
   if(!isCashier(u)||!hasPermission(u,"create_extra_tickets"))fail(403,"No autorizado.");
   requireStaffName(u);
-  const studentId=id(req.params.id), quantity=id(req.body.quantity), unitPrice=amount(req.body.unit_price);
-  if(quantity>500||cents(unitPrice)*quantity>999999999999)fail(400,"Cantidad o importe demasiado grande.");
-  const total=(cents(unitPrice)*quantity/100).toFixed(2);
+  const studentId=id(req.params.id), quantity=id(req.body.quantity), tariffId=id(req.body.tariff_id);
+  if(quantity>500)fail(400,"Cantidad demasiado grande.");
   const method=String(req.body.method||"");
   if(!methods.includes(method))fail(400,"Método de pago no válido.");
   const notes=String(req.body.notes||"").trim();if(notes.length>1000)fail(400,"Observaciones demasiado largas.");
@@ -417,7 +419,7 @@ export const registerExtraSale = safe(async(req,res)=>{
     await c.query("SELECT pg_advisory_xact_lock(hashtextextended('itcc-extra:'||$1,0))",[key]);
     const previous=(await c.query("SELECT * FROM itcc_cash_extra_movements WHERE request_key=$1",[key])).rows[0];
     if(previous){
-      if(Number(previous.owner_user_id)!==Number(u.id)||Number(previous.student_id)!==studentId||Number(previous.quantity)!==quantity||cents(previous.unit_price)!==cents(unitPrice)||previous.method!==method||!allowed(u,previous.campus_id))fail(409,"El formulario ya fue utilizado.");
+      if(Number(previous.owner_user_id)!==Number(u.id)||Number(previous.student_id)!==studentId||Number(previous.quantity)!==quantity||previous.method!==method||!allowed(u,previous.campus_id))fail(409,"El formulario ya fue utilizado.");
       return previous.sale_id;
     }
     const st=(await c.query("SELECT * FROM students WHERE id=$1 FOR UPDATE",[studentId])).rows[0];
@@ -427,7 +429,13 @@ export const registerExtraSale = safe(async(req,res)=>{
     await lockBox(c,u.id,st.campus_id);
     const box=(await c.query("SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND closed_at IS NULL AND manual_opened_at IS NOT NULL",[u.id,st.campus_id])).rows[0];
     if(!box||Number(box.id)!==id(req.body.cash_box_id))fail(409,"Abre caja o vuelve a cargar el formulario.");
-    const result=await c.query("INSERT INTO extra_ticket_sales(student_id,quantity,unit_price,total_amount,payment_status,notes,created_by,created_at,itcc_payment_method,itcc_request_key) VALUES($1,$2,$3,$4,'PAID',$5,$6,NOW(),$7,$8) RETURNING id",[studentId,quantity,unitPrice,total,notes||null,u.id,method,key]);
+    await lockTariffs(c);
+    const quote=await getTariffQuote(studentId,c.query.bind(c));
+    if(!quote?.rule||Number(quote.rule.id)!==tariffId)fail(409,"La tarifa cambió o ya no está vigente. Abre nuevamente Boletos extra.");
+    const unitPrice=amount(quote.rule.unit_price);
+    if(cents(unitPrice)*quantity>999999999999)fail(400,"Importe demasiado grande.");
+    const total=(cents(unitPrice)*quantity/100).toFixed(2);
+    const result=await c.query("INSERT INTO extra_ticket_sales(student_id,quantity,unit_price,total_amount,payment_status,notes,created_by,created_at,itcc_payment_method,itcc_request_key,itcc_tariff_id,itcc_tariff_label) VALUES($1,$2,$3,$4,'PAID',$5,$6,NOW(),$7,$8,$9,$10) RETURNING id",[studentId,quantity,unitPrice,total,notes||null,u.id,method,key,tariffId,quote.rule.label]);
     const saleId=result.rows[0].id;
     const start=(await c.query("SELECT COALESCE(MAX(CASE WHEN folio ~ '-[0-9]+$' THEN substring(folio from '-([0-9]+)$')::bigint ELSE 0 END),0) AS last_number FROM graduation_tickets WHERE student_id=$1",[studentId])).rows[0];
     let n=Number(start.last_number);
@@ -444,9 +452,11 @@ export const registerExtraSale = safe(async(req,res)=>{
     }
     const m=(await c.query("SELECT * FROM itcc_cash_extra_movements WHERE sale_id=$1",[saleId])).rows[0];
     if(!m)throw new Error("No se registró la venta en caja");
-    const bytes=await receiptBytes({...m,tracked:true,payment_status:"CONFIRMED"});
-    await c.query("INSERT INTO itcc_cash_extra_receipts(sale_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,3)",[saleId,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
-    await log(c,u,"CREATE_EXTRA_TICKET_SALE","student",studentId,{sale_id:saleId,quantity,unit_price:unitPrice,total_amount:total,method,notes});
+    const verification=await makeVerification({code:folio("BE",saleId),kind:"BE",originId:saleId,studentId,campusName:m.campus_name,amount:total,status:"CONFIRMED"});
+    const bytes=await receiptBytes({...m,tracked:true,payment_status:"CONFIRMED"},null,verification);
+    await archiveVerification(c.query.bind(c),verification,bytes);
+    await c.query("INSERT INTO itcc_cash_extra_receipts(sale_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,4)",[saleId,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
+    await log(c,u,"CREATE_EXTRA_TICKET_SALE","student",studentId,{sale_id:saleId,quantity,unit_price:unitPrice,total_amount:total,method,notes,tariff_id:tariffId,tariff_label:quote.rule.label});
     return saleId;
   });
   res.redirect(303,"/finance/extra-receipts/"+sid);
@@ -471,7 +481,7 @@ export const cancelCashExtraSale = safe(async(req,res)=>{
   });
   res.redirect(303,"/students/"+studentId+"/extra-tickets?cancelled=1");
 });
-async function getExtraReceipt(sid){
+export async function getExtraReceipt(sid){
   return (await q(`SELECT m.*,s.phone_e164 AS student_phone,TRUE AS tracked,
     ${currentIdentityColumns},
     CASE WHEN e.id IS NULL THEN 'ELIMINADO' WHEN e.payment_status IS DISTINCT FROM 'PAID' THEN COALESCE(e.payment_status,'NO VIGENTE')
@@ -487,7 +497,7 @@ function paymentMessage(name,paid,pid,total,balanceCents){
 function staffReceiptAccess(u,r){
   return admin(u) || (u?.role==="CAJERO" && allowed(u,r.campus_id) && (hasPermission(u,"download_receipts") || (hasPermission(u,"create_payments") && Number(r.owner_user_id)===Number(u.id))));
 }
-async function getReceipt(pid){
+export async function getReceipt(pid){
   const row=(await q(`SELECT m.*, s.phone_e164 AS student_phone,
     ${currentIdentityColumns},
     CASE WHEN p.id IS NULL THEN 'ELIMINADO'
@@ -526,7 +536,7 @@ function line(doc,label,value){
   doc.fillColor("#17003E").font("Helvetica-Bold").fontSize(11).text(label+": ",{continued:true});
   doc.font("Helvetica").text(String(value??"—"));
 }
-function receiptBytes(r,emission=null){
+function receiptBytes(r,emission=null,verification=null){
   const receiver=paymentResponsibility(r);
   const actor=emission?.actor || {name:receiver.name,department:receiver.department};
   return pdfBytes(doc=>{
@@ -569,7 +579,7 @@ function receiptBytes(r,emission=null){
     // Mide el bloque antes de colocarlo: si un nombre largo ocupa varias líneas,
     // se pasa a la página siguiente sin cortar la identificación.
     const blockHeight=paragraphs.reduce((h,[t,bold,size])=>h+doc.font(bold?"Helvetica-Bold":"Helvetica").fontSize(size).heightOfString(t,{width:w-20,align:"center"})+4,18);
-    if(doc.y+blockHeight+63>doc.page.height-42){
+    if(doc.y+blockHeight+125>doc.page.height-42){
       doc.addPage();heading(doc,"Identificación del comprobante",folio(r.sale_id?"BE":"PG",r.sale_id||r.payment_id));
     }
     doc.moveDown(.25);
@@ -582,7 +592,14 @@ function receiptBytes(r,emission=null){
     }
     doc.x=left;doc.y=blockY+blockHeight+8;
     doc.fillColor("#17003E").font("Helvetica").fontSize(10).text("Comprobante institucional de abono; no es una factura fiscal. Conserva tu folio y consulta el estado actualizado del pago en portalitcc.com/estudiantes.");
-    doc.moveDown().fillColor("#482080").font("Helvetica-Bold").fontSize(10).text("#YoSoyITCC",{align:"center"});
+    if(verification){
+      if(doc.y+84>doc.page.height-42)doc.addPage();
+      const yq=doc.y+8;doc.image(verification.qr,left,yq,{width:68});
+      doc.font("Helvetica-Bold").fontSize(10).fillColor("#35106B").text("Verificación oficial ITCC · "+verification.code,left+82,yq+10,{width:w-82});
+      doc.font("Helvetica").fontSize(9).text("Escanea el código QR y compara el folio e importe en portalitcc.com.",left+82,yq+29,{width:w-82});
+      doc.x=left;doc.y=yq+72;
+    }
+    doc.moveDown(.25).fillColor("#482080").font("Helvetica-Bold").fontSize(10).text("#YoSoyITCC",{align:"center"});
   });
 }
 const systemReceiptIssuer={id:null,username:null,name:"Sistema ITCC (emisión automática)",department:"Sistema de Graduación ITCC"};
@@ -593,9 +610,9 @@ async function receiptDocument(r,requestedActor=null){
     "SELECT pdf_bytes,sha256,receipt_format FROM itcc_cash_extra_receipts WHERE sale_id=$1",[originId])).rows[0]:null;
   if(original && original.sha256 && crypto.createHash("sha256").update(original.pdf_bytes).digest("hex")!==original.sha256)fail(409,"El PDF original no coincide con su huella.");
   // Nueva versión original: descargas del alumno o del emisor conservan el archivo exacto.
-  if(r.payment_status==="CONFIRMED" && Number(original?.receipt_format)>=3 && (!requestedActor||Number(requestedActor.id)===Number(r.owner_user_id)))return original.pdf_bytes;
+  if(r.payment_status==="CONFIRMED" && Number(original?.receipt_format)>=4 && (!requestedActor||Number(requestedActor.id)===Number(r.owner_user_id)))return original.pdf_bytes;
   const actor=requestedActor||systemReceiptIssuer,receiver=paymentResponsibility(r);
-  const sourceFields=["v2.2",kind,originId,r.student_id,r.student_name,r.campus_name,r.box_id,r.owner_user_id,r.recorded_at,r.amount,r.method,r.quantity,r.unit_price,r.payment_status,r.total_paid_after,r.balance_after,receiver,actor];
+  const sourceFields=["v3.0",kind,originId,r.student_id,r.student_name,r.campus_name,r.box_id,r.owner_user_id,r.recorded_at,r.amount,r.method,r.quantity,r.unit_price,r.payment_status,r.total_paid_after,r.balance_after,receiver,actor];
   const fingerprint=crypto.createHash("sha256").update(JSON.stringify(sourceFields)).digest("hex");
   const existing=(await q("SELECT pdf_bytes,sha256 FROM itcc_receipt_reissues WHERE fingerprint=$1",[fingerprint])).rows[0];
   if(existing){
@@ -604,11 +621,13 @@ async function receiptDocument(r,requestedActor=null){
   }
   const serial=(await q("SELECT nextval('itcc_receipt_reissue_seq')::text AS n")).rows[0].n;
   const code="RE-"+String(serial).padStart(6,"0"),generatedAt=new Date();
-  const bytes=await receiptBytes(r,{actor,code,generatedAt});
+  const verification=await makeVerification({code,kind,originId,studentId:r.student_id,campusName:r.campus_name,amount:r.amount,status:r.payment_status,generatedAt});
+  const bytes=await receiptBytes(r,{actor,code,generatedAt},verification);
   const sha=crypto.createHash("sha256").update(bytes).digest("hex");
-  const result=await q(`INSERT INTO itcc_receipt_reissues(code,fingerprint,kind,origin_id,student_id,student_name,campus_name,amount,status_at_issue,receiver_name,receiver_department,receiver_note,receiver_user_id,actor_name,actor_department,actor_username,actor_user_id,generated_at,pdf_bytes,sha256)
+  const result=await tx(async c=>{const inserted=await c.query(`INSERT INTO itcc_receipt_reissues(code,fingerprint,kind,origin_id,student_id,student_name,campus_name,amount,status_at_issue,receiver_name,receiver_department,receiver_note,receiver_user_id,actor_name,actor_department,actor_username,actor_user_id,generated_at,pdf_bytes,sha256)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
     ON CONFLICT(fingerprint) DO NOTHING RETURNING pdf_bytes`,[code,fingerprint,kind,originId,r.student_id,r.student_name||"No registrado",r.campus_name||"No registrado",r.amount,r.payment_status||"NO VIGENTE",receiver.name,receiver.department,receiver.source,r.owner_user_id||null,actor.name,actor.department,actor.username||null,actor.id||null,generatedAt,bytes,sha]);
+    if(inserted.rows.length)await archiveVerification(c.query.bind(c),verification,bytes);return inserted;});
   if(result.rows.length)return result.rows[0].pdf_bytes;
   const concurrent=(await q("SELECT pdf_bytes,sha256 FROM itcc_receipt_reissues WHERE fingerprint=$1",[fingerprint])).rows[0];
   if(!concurrent || crypto.createHash("sha256").update(concurrent.pdf_bytes).digest("hex")!==concurrent.sha256)fail(409,"No se pudo recuperar la copia archivada.");
@@ -643,6 +662,7 @@ const cutQuery=`SELECT b.*,
   ) x ON true
   LEFT JOIN LATERAL (SELECT COUNT(*) AS n,SUM(efectivo) AS efectivo,SUM(transfer) AS transfer,SUM(tarjeta) AS tarjeta FROM itcc_cash_handover WHERE box_id=b.id) h ON true`;
 function reconciled(b){return !!b.closed_at && labels.every(k=>cents(b[k])===cents(b["received_"+k]));}
+export async function getCenterCashRows(){return (await q(cutQuery+" WHERE b.test_voided_at IS NULL ORDER BY b.id DESC")).rows.map(b=>({...b,center_status:cutStatus(b)}));}
 function cutStatus(b){return b.test_voided_at?"ANULADO · PRUEBA":!b.closed_at?(b.manual_opened_at?"ABIERTA":"PENDIENTE DE APERTURA"):reconciled(b)?"CONCILIADA":b.handovers?"CON DIFERENCIA / PARCIAL":"PENDIENTE DE RECEPCIÓN";}
 function boxAccess(u,b){return admin(u)||(!b.test_voided_at&&Number(b.owner_user_id)===Number(u.id)&&allowed(u,b.campus_id));}
 async function loadBox(req,query=q){
@@ -687,8 +707,10 @@ function reportDate(v){
   return [p.day+"/"+p.month+"/"+p.year,p.hour+":"+p.minute+":"+p.second];
 }
 function displayTime(v){const [d,h]=reportDate(v);return d==="—"?d:d+" "+h;}
-function pdfCut(res,b,moves,received,extraRows=[],issuedAt=new Date(),issuer=null){
-  return pdf(res,"acta-corte-"+folio("CC",b.id),doc=>{
+async function pdfCut(res,b,moves,received,extraRows=[],issuedAt=new Date(),issuer=null){
+  const code="AC-"+String((await q("SELECT nextval('itcc_acta_issue_seq')::text AS n")).rows[0].n).padStart(6,"0");
+  const verification=await makeVerification({code,kind:"AC",originId:b.id,campusName:b.campus_name,status:b.test_voided_at?"ANULADO":cutStatus(b),generatedAt:issuedAt});
+  const bytes=await pdfBytes(doc=>{
     const left=42, width=doc.page.width-84, bottom=doc.page.height-82;
     const purple="#35106B", black="#17003E";
     const cutoff=folio("CC",b.id);
@@ -810,13 +832,16 @@ function pdfCut(res,b,moves,received,extraRows=[],issuedAt=new Date(),issuer=nul
       doc.switchToPage(i);
       // Deshabilita temporalmente el margen inferior: pie fijo sin salto automático.
       const margin=doc.page.margins.bottom;doc.page.margins.bottom=0;
+      doc.image(verification.qr,left,doc.page.height-75,{width:52});
       if(issuer)doc.font("Helvetica-Bold").fontSize(8).fillColor("#35106B")
-        .text("EMITIDO POR: "+issuer.name+" · "+issuer.department,left,doc.page.height-65,{width,align:"center",height:26,ellipsis:true});
+        .text("EMITIDO POR: "+issuer.name+" · "+issuer.department,left+64,doc.page.height-71,{width:width-64,align:"center",height:26,ellipsis:true});
       doc.font("Helvetica").fontSize(8).fillColor("#5B5264")
-        .text(cutoff+" · Hora de emisión: "+displayTime(issuedAt)+" · Página "+(i-range.start+1)+" de "+range.count,left,doc.page.height-35,{width,align:"center",lineBreak:false});
+        .text(cutoff+" · "+code+" · "+displayTime(issuedAt)+" · Pág. "+(i-range.start+1)+" de "+range.count,left+64,doc.page.height-32,{width:width-64,align:"center",lineBreak:false});
       doc.page.margins.bottom=margin;
     }
   });
+  await archiveVerification(q,verification,bytes,true);
+  sendPDF(res,"acta-corte-"+folio("CC",b.id)+"-"+code,bytes);
 }
 // Concentrado de lectura: conserva los movimientos originales y añade históricos
 // únicamente cuando no existe su movimiento de caja. Sin recalcular saldos ni escribir datos.
@@ -1250,7 +1275,10 @@ export function registerCashControl(app,render,requireStudentPortal){
     const detail=(title,fields,link="",label="Consultar documento registrado")=>'<div class="card card-body mb-3"><h5>'+esc(title)+'</h5>'+traceTable(fields)+(link?'<a class="btn btn-primary align-self-start mt-3" href="'+esc(link)+'">'+esc(label)+'</a>':"")+'</div>';
     if(code){
       const numeric=/^(PG|BE|CC|RC)-(\d{1,10})$/.exec(code);
-      if(/^HE-(?:[0-9]{6,19}|[A-F0-9]{20})$/.test(code)){
+      if(/^(AC|LQ)-[0-9]{6,19}$/.test(code)){
+        const doc=(await q("SELECT code,origin_id,campus_name,generated_at,status_at_issue,sha256 FROM itcc_document_verifications WHERE code=$1 AND kind IN ('AC','LQ')",[code])).rows[0];
+        if(doc)result=detail(code.startsWith("LQ")?"Constancia de liquidación archivada":"Acta de corte archivada",[["Código",doc.code],[code.startsWith("LQ")?"Alumno ID":"Corte",code.startsWith("LQ")?doc.origin_id:folio("CC",doc.origin_id)],["Campus",doc.campus_name],["Emisión",time(doc.generated_at)],["Estado al emitir",doc.status_at_issue],["Huella SHA-256",doc.sha256]],"/finance/document/"+code+".pdf","Descargar documento archivado");
+      }else if(/^HE-(?:[0-9]{6,19}|[A-F0-9]{20})$/.test(code)){
         const h=(await q("SELECT "+historyIssueColumns+" FROM itcc_history_issues WHERE code=$1",[code])).rows[0];
         if(h)result=historyIssueResult(h);
       }else if(/^RE-(?:[0-9]{6,19}|[A-F0-9]{20})$/.test(code)){
@@ -1316,7 +1344,7 @@ export function registerCashControl(app,render,requireStudentPortal){
       if(!result)result='<div class="alert alert-warning">No existe un registro con ese código. No aceptes el documento sin revisarlo.</div>';
       await log({query:q},req.session.user,"TRACE_DOCUMENT","DOCUMENT",null,{code,found:!!result&&!result.includes("No existe un registro")&&!result.includes("Escribe un folio completo")});
     }
-    render(req,res,"layout",{title:"Rastreo de comprobantes",active:"trace",body:'<h3>Rastreo de comprobantes</h3><p class="text-muted">Consulta los folios reales registrados por el sistema. Solo Administración General.</p><form class="card card-body mb-3" method="GET" action="/finance/trace"><label class="form-label" for="traceCode">Folio o código de emisión</label><div class="input-group"><input id="traceCode" class="form-control" name="code" maxlength="80" value="'+esc(code)+'" placeholder="PG-00001267 o HE-..." required><button class="btn btn-primary">Rastrear</button></div><p class="form-text mb-0">PG: abonos · BE: extras · HP: historial · HE: emisión de historial · RE: copia de comprobante · CC: corte · RC: recepción.</p></form>'+result});
+    render(req,res,"layout",{title:"Rastreo de comprobantes",active:"trace",body:'<h3>Rastreo de comprobantes</h3><p class="text-muted">Consulta los folios reales registrados por el sistema. Solo Administración General.</p><form class="card card-body mb-3" method="GET" action="/finance/trace"><label class="form-label" for="traceCode">Folio o código de emisión</label><div class="input-group"><input id="traceCode" class="form-control" name="code" maxlength="80" value="'+esc(code)+'" placeholder="PG-00001267 o HE-..." required><button class="btn btn-primary">Rastrear</button></div><p class="form-text mb-0">PG: abonos · BE: extras · HP: historial · HE: emisión de historial · RE: copia de comprobante · CC: corte · AC: acta emitida · LQ: liquidación · RC: recepción.</p></form>'+result});
   }));
   // Confirmación individual, únicamente para un cobro antiguo con cuenta original conservada.
   // No permite sobrescribir un nombre documentado ni modificar el pago.

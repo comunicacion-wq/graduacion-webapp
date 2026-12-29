@@ -5,6 +5,7 @@
     <div class="text-muted small"><%= student.campus_name %> | <%= student.shift_name %> | <%= student.period_name %> / <%= student.grad_year %></div>
   </div>
   <div class="d-flex gap-2 flex-wrap">
+    <% if(student.billing_active===true && totals.balance<=0 && student.graduation_active!==false && student.graduation_status!=="REFUNDED" && (user.role==="ADMIN"||user.permissions?.download_settlement===true)){ %><a class="btn btn-outline-success" href="/students/<%= student.id %>/settlement.pdf">Constancia de liquidación</a><% } %>
     <% if (student.billing_active === true && (user.role === "ADMIN" || user.permissions?.download_payment_history === true)) { %>
       <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="/students/<%= student.id %>/payment-history.pdf">Descargar historial PDF</a>
     <% } %>
@@ -30,6 +31,15 @@
   </div>
 </div>
 
+<div class="card card-body mb-3">
+  <h5>Apertura del paquete</h5>
+  <% if(student.firstPayment){ %><strong class="text-success">Primer abono confirmado</strong>
+  <p class="mb-1"><%= student.firstPayment.dateLabel %> · $<%= Number(student.firstPayment.amount).toFixed(2) %> · <%= student.firstPayment.folio %></p>
+  <p class="mb-1">Recibió: <%= student.firstPayment.receiver %></p>
+  <% student.openingPromotions.forEach(label=>{ %><span class="badge bg-primary align-self-start mt-1">Cumple apertura: <%= label %></span><% }) %>
+  <% if(student.openingRuleCount&&!student.openingPromotions.length){ %><span class="badge bg-warning text-dark align-self-start mt-1">NO CUMPLE APERTURA DE PROMOCIÓN</span><% } %>
+  <% }else{ %><p class="mb-0 text-muted">No existe un primer abono confirmado.</p><% } %>
+</div>
 <div class="row g-3">
   <div class="col-12 col-md-4">
     <div class="card"><div class="card-body">

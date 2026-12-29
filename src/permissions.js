@@ -18,12 +18,12 @@ export const PERMISSION_GROUPS = [
     permissions: {
       view_students: "Consultar alumnos",
       create_students: "Registrar alumnos",
-      edit_students: "Editar informacion de alumnos",
+      edit_students: "Editar alumnos existentes (solo Administración)",
       import_students: "Importar alumnos desde Excel",
-      assign_packages: "Asignar o cambiar paquetes",
-      activate_billing: "Activar o desactivar cobranza",
-      deactivate_students: "Dar de baja alumnos",
-      manage_refunds: "Gestionar devoluciones"
+      assign_packages: "Asignar paquete inicial (cambiar: solo Administración)",
+      activate_billing: "Activar cobranza (desactivar: solo Administración)",
+      deactivate_students: "Dar de baja alumnos (solo Administración)",
+      manage_refunds: "Gestionar devoluciones (solo Administración)"
     }
   },
 
@@ -33,13 +33,13 @@ export const PERMISSION_GROUPS = [
       view_finances: "Consultar finanzas",
       view_payments: "Consultar pagos",
       create_payments: "Registrar pagos",
-      cancel_payments: "Cancelar pagos",
+      cancel_payments: "Cancelar pagos (solo Administración)",
       download_receipts: "Descargar recibos de pago",
       view_payment_history: "Consultar historial de pagos",
       download_payment_history: "Descargar historial de pagos",
       download_settlement: "Descargar comprobantes de liquidacion",
       create_extra_tickets: "Registrar venta de boletos extra",
-      cancel_extra_tickets: "Cancelar venta de boletos extra"
+      cancel_extra_tickets: "Cancelar venta de boletos extra (solo Administración)"
     }
   },
 
