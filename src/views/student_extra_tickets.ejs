@@ -84,14 +84,14 @@
     </h5>
 
     <% if (!openCashBox) { %>
-      <div class="alert alert-warning">Abre caja del campus antes de vender boletos extra.
-        <a href="/cash/open?campus=<%= student.campus_id %>" class="btn btn-primary">Abrir caja</a>
+      <div class="alert alert-warning"><%= canCancel ? "Abre tu Caja de Administración General antes de vender boletos extra." : "Abre caja del campus antes de vender boletos extra." %>
+        <a href="/cash/open?campus=<%= canCancel ? 0 : student.campus_id %>" class="btn btn-primary">Abrir caja</a>
       </div>
     <% } else if(!tariffQuote?.rule){ %>
       <div class="alert alert-warning">No hay una tarifa vigente para este alumno. Consulta a Administración General. <a href="/finance/promotions">Ver promociones</a></div>
     <% } else { %>
     <div class="alert alert-info"><strong><%= tariffQuote.rule.label %></strong><div style="white-space:pre-wrap"><%= tariffQuote.rule.description %></div><a href="/finance/promotions">Ver tarifas y promociones</a></div>
-    <div class="alert alert-success">Caja CC-<%= String(openCashBox.id).padStart(8,"0") %></div>
+    <div class="alert alert-success"><%= Number(openCashBox.campus_id) === 0 ? "Caja de Administración General" : "Caja" %> · CC-<%= String(openCashBox.id).padStart(8,"0") %></div>
     <form
       method="POST"
       action="/students/<%= student.id %>/extra-tickets"

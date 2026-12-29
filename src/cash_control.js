@@ -1,4 +1,4 @@
-// ITCC - Control de caja v1.4 (2026-12-29). Acta, Excel y anulación controlada de pruebas.
+// ITCC 3.3 - Caja de Administración General, actas, Excel y anulación controlada de pruebas.
 // Abonos y ventas de boletos extra en registros separados.
 import crypto from "node:crypto";
 import PDFDocument from "pdfkit";
@@ -19,7 +19,12 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const money = n => Number(n || 0).toLocaleString("es-MX",{style:"currency",currency:"MXN"});
 const time = v => v ? new Intl.DateTimeFormat("es-MX",{dateStyle:"short",timeStyle:"medium",timeZone:"America/Matamoros"}).format(new Date(v)) : "—";
 const admin = u => u?.role === "ADMIN";
-const allowed = (u,c) => admin(u) || (u.campuses || []).map(Number).includes(Number(c));
+// Ámbito reservado de la caja general. No es un campus del catálogo ni del alumno.
+// La clave de caja sigue siendo (owner_user_id, campus_id): cada ADMIN tiene su propia caja.
+const GENERAL_SCOPE = 0;
+const GENERAL_NAME = "Caja de Administración General";
+const boxScope = (u,studentCampus) => admin(u) ? GENERAL_SCOPE : Number(studentCampus);
+const allowed = (u,c) => admin(u) || (Number(c)>0 && (u.campuses || []).map(Number).includes(Number(c)));
 const isCashier = u => admin(u) || (u?.role === "CAJERO" && hasPermission(u,"create_payments"));
 function requireStaffName(u) {
   const identity=staffIdentity(u);
@@ -114,7 +119,8 @@ async function lockBox(c,userId,campusId){
 // Lectura usada por la pantalla de abonos, sin sustituir la verificación transaccional.
 export async function findOpenCashBox(userId,campusId){
   if(!ready) return null;
-  return (await q("SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND closed_at IS NULL AND manual_opened_at IS NOT NULL",[userId,campusId])).rows[0] || null;
+  // Usar el rol persistido, no un ámbito elegido por el navegador.
+  return (await q("SELECT b.id,b.campus_id,b.campus_name FROM itcc_cash_boxes b JOIN users u ON u.id=b.owner_user_id WHERE u.id=$1 AND u.active=true AND u.role IN ('ADMIN','CAJERO') AND b.campus_id=CASE WHEN u.role='ADMIN' THEN 0 ELSE $2::integer END AND b.closed_at IS NULL AND b.manual_opened_at IS NOT NULL AND b.test_voided_at IS NULL",[userId,campusId])).rows[0] || null;
 }
 
 export async function prepareCashControl(){
@@ -275,7 +281,7 @@ export async function prepareCashControl(){
       CREATE INDEX IF NOT EXISTS itcc_cash_events_payment ON itcc_cash_payment_events(payment_id);
       CREATE OR REPLACE FUNCTION itcc_capture_cash_payment() RETURNS TRIGGER AS $cash$
       DECLARE
-        sid INTEGER; sname TEXT; cname TEXT; uname TEXT; slabel TEXT; sdept TEXT; bid INTEGER; st_method TEXT;
+        sid INTEGER; sname TEXT; cname TEXT; uname TEXT; slabel TEXT; sdept TEXT; bid INTEGER; box_scope INTEGER; st_method TEXT;
       BEGIN
         IF NEW.status IS DISTINCT FROM 'CONFIRMED' THEN RETURN NEW; END IF;
         SELECT s.campus_id,s.full_name,COALESCE(c.name,'Campus '||s.campus_id::text)
@@ -283,14 +289,15 @@ export async function prepareCashControl(){
         SELECT username,
           CASE WHEN NULLIF(BTRIM(staff_full_name),'') IS NOT NULL THEN CONCAT_WS(' ',NULLIF(BTRIM(staff_title),''),BTRIM(staff_full_name)) END,
           CASE role WHEN 'ADMIN' THEN 'Coordinación General de Graduaciones' WHEN 'CAJERO' THEN 'Coordinación de Finanzas' ELSE 'Sin área institucional' END
-          INTO uname,slabel,sdept FROM users WHERE id=NEW.created_by AND active=true AND role IN ('ADMIN','CAJERO') AND must_change_password=false;
+          ,CASE WHEN role='ADMIN' THEN 0 ELSE sid END
+          INTO uname,slabel,sdept,box_scope FROM users WHERE id=NEW.created_by AND active=true AND role IN ('ADMIN','CAJERO') AND must_change_password=false;
         IF slabel IS NULL THEN RAISE EXCEPTION 'ITCC: responsable institucional sin nombre registrado o acceso pendiente'; END IF;
         IF sid IS NULL OR sname IS NULL OR uname IS NULL THEN RAISE EXCEPTION 'ITCC: pago sin alumno, campus o cajero'; END IF;
         st_method := CASE lower(trim(COALESCE(NEW.method,'Efectivo')))
           WHEN 'efectivo' THEN 'Efectivo' WHEN 'transferencia' THEN 'Transferencia' WHEN 'tarjeta' THEN 'Tarjeta' ELSE NULL END;
         IF st_method IS NULL THEN RAISE EXCEPTION 'ITCC: metodo de pago no reconocido'; END IF;
-        PERFORM pg_advisory_xact_lock(hashtextextended('itcc-cash:'||NEW.created_by::text||':'||sid::text,0));
-        SELECT id INTO bid FROM itcc_cash_boxes WHERE owner_user_id=NEW.created_by AND campus_id=sid AND closed_at IS NULL AND manual_opened_at IS NOT NULL;
+        PERFORM pg_advisory_xact_lock(hashtextextended('itcc-cash:'||NEW.created_by::text||':'||box_scope::text,0));
+        SELECT id INTO bid FROM itcc_cash_boxes WHERE owner_user_id=NEW.created_by AND campus_id=box_scope AND closed_at IS NULL AND manual_opened_at IS NOT NULL AND test_voided_at IS NULL;
         IF bid IS NULL THEN RAISE EXCEPTION 'ITCC: abre caja manualmente antes de registrar un pago'; END IF;
         INSERT INTO itcc_cash_movements(payment_id,box_id,student_id,student_name,campus_id,campus_name,owner_user_id,owner_name,amount,method,request_key,owner_staff_label,owner_staff_department)
           VALUES(NEW.id,bid,NEW.student_id,sname,sid,cname,NEW.created_by,uname,NEW.amount,st_method,NEW.itcc_request_key,slabel,sdept);
@@ -299,7 +306,7 @@ export async function prepareCashControl(){
       DROP TRIGGER IF EXISTS itcc_capture_payment ON payments;
       CREATE TRIGGER itcc_capture_payment AFTER INSERT ON payments FOR EACH ROW EXECUTE FUNCTION itcc_capture_cash_payment();
       CREATE OR REPLACE FUNCTION itcc_capture_cash_extra() RETURNS TRIGGER AS $cash$
-      DECLARE sid INTEGER; sname TEXT; cname TEXT; uname TEXT; slabel TEXT; sdept TEXT; bid INTEGER;
+      DECLARE sid INTEGER; sname TEXT; cname TEXT; uname TEXT; slabel TEXT; sdept TEXT; bid INTEGER; box_scope INTEGER;
       BEGIN
         IF NEW.payment_status IS DISTINCT FROM 'PAID' THEN RETURN NEW; END IF;
         SELECT s.campus_id,s.full_name,COALESCE(c.name,'Campus '||s.campus_id::text)
@@ -307,11 +314,12 @@ export async function prepareCashControl(){
         SELECT username,
           CASE WHEN NULLIF(BTRIM(staff_full_name),'') IS NOT NULL THEN CONCAT_WS(' ',NULLIF(BTRIM(staff_title),''),BTRIM(staff_full_name)) END,
           CASE role WHEN 'ADMIN' THEN 'Coordinación General de Graduaciones' WHEN 'CAJERO' THEN 'Coordinación de Finanzas' ELSE 'Sin área institucional' END
-          INTO uname,slabel,sdept FROM users WHERE id=NEW.created_by AND active=true AND role IN ('ADMIN','CAJERO') AND must_change_password=false;
+          ,CASE WHEN role='ADMIN' THEN 0 ELSE sid END
+          INTO uname,slabel,sdept,box_scope FROM users WHERE id=NEW.created_by AND active=true AND role IN ('ADMIN','CAJERO') AND must_change_password=false;
         IF slabel IS NULL THEN RAISE EXCEPTION 'ITCC: responsable institucional sin nombre registrado o acceso pendiente'; END IF;
         IF sid IS NULL OR sname IS NULL OR uname IS NULL OR NEW.itcc_payment_method IS NULL THEN RAISE EXCEPTION 'ITCC: venta extra sin datos de caja'; END IF;
-        PERFORM pg_advisory_xact_lock(hashtextextended('itcc-cash:'||NEW.created_by::text||':'||sid::text,0));
-        SELECT id INTO bid FROM itcc_cash_boxes WHERE owner_user_id=NEW.created_by AND campus_id=sid AND closed_at IS NULL AND manual_opened_at IS NOT NULL;
+        PERFORM pg_advisory_xact_lock(hashtextextended('itcc-cash:'||NEW.created_by::text||':'||box_scope::text,0));
+        SELECT id INTO bid FROM itcc_cash_boxes WHERE owner_user_id=NEW.created_by AND campus_id=box_scope AND closed_at IS NULL AND manual_opened_at IS NOT NULL AND test_voided_at IS NULL;
         IF bid IS NULL THEN RAISE EXCEPTION 'ITCC: abre caja antes de vender boletos extra'; END IF;
         INSERT INTO itcc_cash_extra_movements(sale_id,box_id,student_id,student_name,campus_id,campus_name,owner_user_id,owner_name,quantity,unit_price,amount,method,request_key,owner_staff_label,owner_staff_department)
           VALUES(NEW.id,bid,NEW.student_id,sname,sid,cname,NEW.created_by,uname,NEW.quantity,NEW.unit_price,NEW.total_amount,NEW.itcc_payment_method,NEW.itcc_request_key,slabel,sdept);
@@ -377,15 +385,16 @@ export const registerPayment = safe(async (req,res)=>{
     if(s.billing_active!==true || s.graduation_active===false || s.graduation_status==="REFUNDED" || !s.package_id) fail(409,"El alumno no tiene una cobranza de graduación activa.");
     // Bloqueo compartido por apertura, cierre y registro. Un formulario antiguo
     // nunca puede acreditar un pago a una caja nueva luego de cerrar la anterior.
-    await lockBox(c,u.id,s.campus_id);
-    const current=(await c.query("SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND closed_at IS NULL AND manual_opened_at IS NOT NULL",[u.id,s.campus_id])).rows[0];
-    if(!current) fail(409,"Abre caja en el campus del alumno antes de cobrar.");
+    const scope=boxScope(u,s.campus_id);
+    await lockBox(c,u.id,scope);
+    const current=(await c.query("SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND closed_at IS NULL AND manual_opened_at IS NOT NULL AND test_voided_at IS NULL",[u.id,scope])).rows[0];
+    if(!current) fail(409,admin(u)?"Abre tu Caja de Administración General antes de cobrar.":"Abre caja en el campus del alumno antes de cobrar.");
     if(Number(current.id)!==id(req.body.cash_box_id)) fail(409,"La caja del formulario cambió. Vuelve a abrir la pantalla de abonos.");
     // Se conserva el registro de pagos que alimenta saldos, historial y tablero.
     const inserted=await c.query("INSERT INTO payments(student_id,amount,method,note,created_by,status,itcc_request_key) VALUES($1,$2,$3,$4,$5,'CONFIRMED',$6) RETURNING id",[studentId,paid,method,note,u.id,key]);
     const pid=inserted.rows[0].id;
     const snapshot=(await c.query("SELECT * FROM itcc_cash_movements WHERE payment_id=$1",[pid])).rows[0];
-    if(!snapshot) throw new Error("No se registró el movimiento de caja.");
+    if(!snapshot||Number(snapshot.box_id)!==Number(current.id)) throw new Error("El movimiento no corresponde a la caja autorizada.");
     const totals=(await c.query(`SELECT GREATEST(0,COALESCE(s.contracted_package_price,p.cost,0)-COALESCE(s.discount_amount,0)) AS due,
       (SELECT COALESCE(SUM(amount),0) FROM payments WHERE student_id=s.id AND status='CONFIRMED') AS paid
       FROM students s LEFT JOIN packages p ON p.id=s.package_id WHERE s.id=$1`,[studentId])).rows[0];
@@ -438,9 +447,10 @@ export const registerExtraSale = safe(async(req,res)=>{
     if(!st)fail(404,"Alumno no encontrado.");
     if(!allowed(u,st.campus_id))fail(403,"Campus no autorizado.");
     if(st.billing_active!==true||st.graduation_active===false||st.graduation_status==="REFUNDED"||!st.package_id)fail(409,"El alumno no tiene cobranza activa.");
-    await lockBox(c,u.id,st.campus_id);
-    const box=(await c.query("SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND closed_at IS NULL AND manual_opened_at IS NOT NULL",[u.id,st.campus_id])).rows[0];
-    if(!box||Number(box.id)!==id(req.body.cash_box_id))fail(409,"Abre caja o vuelve a cargar el formulario.");
+    const scope=boxScope(u,st.campus_id);
+    await lockBox(c,u.id,scope);
+    const box=(await c.query("SELECT id FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND closed_at IS NULL AND manual_opened_at IS NOT NULL AND test_voided_at IS NULL",[u.id,scope])).rows[0];
+    if(!box||Number(box.id)!==id(req.body.cash_box_id))fail(409,admin(u)?"Abre tu Caja de Administración General o vuelve a cargar el formulario.":"Abre caja o vuelve a cargar el formulario.");
     await lockTariffs(c);
     const quote=await getTariffQuote(studentId,c.query.bind(c));
     if(!quote?.rule||Number(quote.rule.id)!==tariffId)fail(409,"La tarifa cambió o ya no está vigente. Abre nuevamente Boletos extra.");
@@ -464,7 +474,7 @@ export const registerExtraSale = safe(async(req,res)=>{
       if(!inserted)throw new Error("No se pudo reservar folio extra");
     }
     const m=(await c.query("SELECT * FROM itcc_cash_extra_movements WHERE sale_id=$1",[saleId])).rows[0];
-    if(!m)throw new Error("No se registró la venta en caja");
+    if(!m||Number(m.box_id)!==Number(box.id))throw new Error("La venta no corresponde a la caja autorizada.");
     const verification=await makeVerification({code:folio("BE",saleId),kind:"BE",originId:saleId,studentId,campusName:m.campus_name,amount:total,status:"CONFIRMED"});
     const bytes=await receiptBytes({...m,tracked:true,payment_status:"CONFIRMED"},null,verification);
     await archiveVerification(c.query.bind(c),verification,bytes);
@@ -885,7 +895,7 @@ const ledgerCTE=`WITH ledger AS (
   FROM extra_ticket_sales e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN campuses c ON c.id=s.campus_id LEFT JOIN users u ON u.id=e.created_by
   WHERE ($1::int[] IS NULL OR s.campus_id=ANY($1)) AND NOT EXISTS(SELECT 1 FROM itcc_cash_extra_movements x WHERE x.sale_id=e.id)
 ), report_boxes AS (
-  ${cutQuery} WHERE b.test_voided_at IS NULL AND ($1::int[] IS NULL OR b.campus_id=ANY($1))
+  ${cutQuery} WHERE b.test_voided_at IS NULL AND ($1::int[] IS NULL OR b.campus_id=ANY($1) OR b.campus_id=0)
 )`;
 function optionalId(v){return v===undefined||v===""?null:id(v);}
 function filterDate(v){
@@ -914,7 +924,7 @@ async function readReport(f){
     await client.query("BEGIN READ ONLY");
     await client.query("SET LOCAL statement_timeout = '30s'");
     const result=await client.query(ledgerCTE+`
-    SELECT l.*,b.closed_at,b.manual_opened_at,b.handovers,b.efectivo,b.transfer,b.tarjeta,b.received_efectivo,b.received_transfer,b.received_tarjeta,
+    SELECT l.*,b.campus_name AS box_campus_name,b.closed_at,b.manual_opened_at,b.handovers,b.efectivo,b.transfer,b.tarjeta,b.received_efectivo,b.received_transfer,b.received_tarjeta,
       COALESCE(to_jsonb(s)->>'matricula',to_jsonb(s)->>'student_number',to_jsonb(s)->>'registration_number','') AS matricula,
       gp.name AS current_period,gy.year AS current_year
     FROM ledger l
@@ -942,14 +952,14 @@ async function writeCampusExcel(res,rows,f,issuedAt){
   if(rows.length>10000)fail(413,"El concentrado supera 10,000 movimientos. Selecciona un intervalo de fechas menor.");
   const workbook=new ExcelJS.Workbook();
   workbook.creator="Universidad y Preparatoria ITCC";workbook.created=issuedAt;
-  const columns=[["Folio",19],["Folio de corte",22],["ID alumno",12],["Matrícula (si existe)",20],["Alumno",38],["Campus",28],["Fecha",14],["Hora",13],["Concepto",22],["Cantidad boletos",18],["Precio unitario",17],["Importe original (MXN)",23],["Vigente sin alerta (MXN)",25],["Método de pago",21],["Usuario que acreditó",24],["Estado del pago",33],["Estado del corte",27],["Origen",25],["Periodo actual alumno",25],["Año académico actual",24]];
+  const columns=[["Folio",19],["Folio de corte",22],["ID alumno",12],["Matrícula (si existe)",20],["Alumno",38],["Campus",28],["Fecha",14],["Hora",13],["Concepto",22],["Cantidad boletos",18],["Precio unitario",17],["Importe original (MXN)",23],["Vigente sin alerta (MXN)",25],["Método de pago",21],["Usuario que acreditó",24],["Estado del pago",33],["Estado del corte",27],["Origen",25],["Periodo actual alumno",25],["Año académico actual",24],["Caja de cobro",33]];
   const toRow=r=>{
     const [date,clock]=reportDate(r.recorded_at);
     const [day,month,year]=date.split("/").map(Number);
     const [hour,minute,second]=clock.split(":").map(Number);
     const excelDate=date==="—"?null:new Date(Date.UTC(year,month-1,day));
     const excelClock=clock==="—"?null:(hour*3600+minute*60+second)/86400;
-    return [folio(r.kind,r.origin_id),r.box_id?folio("CC",r.box_id):"Sin caja histórica",r.student_id??"",r.matricula||"",r.student_name||"",r.campus_name||"Sin campus registrado",excelDate,excelClock,r.kind==="PG"?"Abono / paquete":"Boletos extra",r.quantity==null?null:Number(r.quantity),r.unit_price==null?null:Number(r.unit_price),Number(r.amount||0),reportEligible(r)?Number(r.amount||0):0,r.method||"No registrado",r.owner_name||"Sin usuario",reportState(r),r.box_id?cutStatus(r):"Sin corte",r.tracked?"Movimiento de caja":"Histórico sin caja",r.current_period||"",r.current_year==null?"":String(r.current_year)];
+    return [folio(r.kind,r.origin_id),r.box_id?folio("CC",r.box_id):"Sin caja histórica",r.student_id??"",r.matricula||"",r.student_name||"",r.campus_name||"Sin campus registrado",excelDate,excelClock,r.kind==="PG"?"Abono / paquete":"Boletos extra",r.quantity==null?null:Number(r.quantity),r.unit_price==null?null:Number(r.unit_price),Number(r.amount||0),reportEligible(r)?Number(r.amount||0):0,r.method||"No registrado",r.owner_name||"Sin usuario",reportState(r),r.box_id?cutStatus(r):"Sin corte",r.tracked?"Movimiento de caja":"Histórico sin caja",r.current_period||"",r.current_year==null?"":String(r.current_year),r.box_id?(r.box_campus_name||"Caja registrada"):"Histórico sin caja"];
   };
   const sheets=[["Concentrado general",rows],["Pagos de paquetes",rows.filter(r=>r.kind==="PG")],["Ventas de boletos extra",rows.filter(r=>r.kind==="BE")]];
   for(const [name,entries] of sheets){
@@ -1415,9 +1425,9 @@ export function registerCashControl(app,render,requireStudentPortal){
   }));
   app.get("/cash/open",...staff,cashHandler(async(req,res)=>{
     const u=req.session.user;
-    const campuses=(await q("SELECT id,name FROM campuses WHERE active=true"+(admin(u)?"":" AND id=ANY($1::int[])")+" ORDER BY name",admin(u)?[]:[(u.campuses||[]).map(Number)])).rows;
+    const campuses=admin(u)?[{id:GENERAL_SCOPE,name:GENERAL_NAME}]:(await q("SELECT id,name FROM campuses WHERE active=true AND id=ANY($1::int[]) ORDER BY name",[(u.campuses||[]).map(Number)])).rows;
     const latest=(await q("SELECT DISTINCT ON (campus_id) z.*, (z.n>0) AS has_payments FROM ("+cutQuery+" WHERE b.owner_user_id=$1 AND b.test_voided_at IS NULL) z ORDER BY campus_id,id DESC",[u.id])).rows;
-    const selected=String(req.query.campus||"");
+    const selected=admin(u)?String(GENERAL_SCOPE):String(req.query.campus||"");
     campuses.sort((a,b)=>(String(b.id)===selected)-(String(a.id)===selected));
     const cards=campuses.map(c=>{
       const old=latest.find(b=>Number(b.campus_id)===Number(c.id));
@@ -1428,16 +1438,22 @@ export function registerCashControl(app,render,requireStudentPortal){
       const form=needsReception?'<a class="btn btn-outline-warning" href="/cash/'+old.id+'">Consultar corte pendiente</a>':active?'<a class="btn btn-primary" href="/finance/collect">Continuar cobranza</a> <a class="btn btn-outline-secondary" href="/cash/'+old.id+'">Ver caja</a>':'<form method="post" action="/cash/open">'+csrfInput(req)+'<input type="hidden" name="campus_id" value="'+c.id+'"><input type="hidden" name="expected_id" value="'+(old?.id||0)+'"><input type="hidden" name="expected_closed" value="'+(old?.closed_at?"1":"0")+'"><button class="btn btn-primary" type="submit">'+(pending?"Confirmar apertura":"Abrir caja")+'</button></form>';
       return '<div class="col-md-6"><div class="card card-body h-100"><h5>'+esc(c.name)+'</h5><p>'+esc(state)+'</p>'+form+'</div></div>';
     }).join("");
-    page(req,res,"Apertura de caja",'<div class="card card-body mb-3"><h3>Apertura de caja</h3><p class="mb-1">Responsable: <strong>'+esc(u.username)+'</strong></p><p class="mb-0">Abre tu caja antes de operar. Los abonos y las ventas extra se acumulan hasta que cierres el corte, aunque pasen varios días. Para abrir una nueva caja, administración debe confirmar la recepción de la anterior. Si una caja está abierta, continúa con la misma al volver a iniciar sesión.</p></div><div class="row g-3">'+(cards||'<div class="alert alert-warning">No tienes campus activos asignados. Contacta al administrador.</div>')+'</div><div class="mt-3 d-flex gap-2"><a class="btn btn-outline-secondary" href="/cash">Consultar cortes</a><a class="btn btn-outline-secondary" href="/logout">Cerrar sesión</a></div>');
+    const legacy=admin(u)?latest.filter(b=>Number(b.campus_id)>0&&(!b.closed_at||!reconciled(b))):[];
+    const legacyNotice=legacy.length?'<div class="alert alert-warning mt-3"><strong>Cortes anteriores por campus</strong><p class="mb-1">Se conservan separados. No recibirán nuevos cobros tuyos; revisa y cierra o concilia cada corte pendiente sin trasladar sus movimientos.</p>'+legacy.map(b=>'<div><a href="/cash/'+b.id+'">'+esc(b.campus_name)+' · '+folio("CC",b.id)+'</a> · '+esc(cutStatus(b))+'</div>').join("")+'</div>':"";
+    page(req,res,"Apertura de caja",'<div class="card card-body mb-3"><h3>Apertura de caja</h3><p class="mb-1">Responsable: <strong>'+esc(u.username)+'</strong></p><p class="mb-0">'+(admin(u)?"Tu caja general recibe abonos y ventas de boletos extra de todos los campus, sin agregar movimientos a las cajas de las coordinaciones. Cada cobro conserva el campus del alumno. Abre una sola caja, ciérrala al terminar tu jornada y concilia el corte antes de abrir otro.":"Abre tu caja antes de operar. Los abonos y las ventas extra se acumulan hasta que cierres el corte, aunque pasen varios días. Para abrir una nueva caja, administración debe confirmar la recepción de la anterior. Si una caja está abierta, continúa con la misma al volver a iniciar sesión.")+'</p></div><div class="row g-3">'+(cards||'<div class="alert alert-warning">No tienes campus activos asignados. Contacta al administrador.</div>')+'</div>'+legacyNotice+'<div class="mt-3 d-flex gap-2"><a class="btn btn-outline-secondary" href="/cash">Consultar cortes</a><a class="btn btn-outline-secondary" href="/logout">Cerrar sesión</a></div>');
   }));
   app.post("/cash/open",...staff,cashHandler(async(req,res)=>{
-    checkCsrf(req);const u=req.session.user,campusId=id(req.body.campus_id);
+    checkCsrf(req);const u=req.session.user;
+    const requested=String(req.body.campus_id??"");
+    if(admin(u)&&requested!=="0")fail(409,"Administración General cobra desde su caja general. Vuelve a abrir la pantalla de apertura.");
+    if(!admin(u)&&requested==="0")fail(403,"La Caja de Administración General es exclusiva de ADMIN.");
+    const campusId=admin(u)?GENERAL_SCOPE:id(req.body.campus_id);
     const identity=requireStaffName(u);
     if(!allowed(u,campusId)) fail(403,"Campus no autorizado.");
     const expected=String(req.body.expected_id ?? "");
     if(!/^\d+$/.test(expected)||!["0","1"].includes(req.body.expected_closed))fail(400,"Formulario vencido. Vuelve a abrir Mi caja.");
     await tx(async c=>{
-      const campus=(await c.query("SELECT id,name FROM campuses WHERE id=$1 AND active=true",[campusId])).rows[0];
+      const campus=admin(u)?{id:GENERAL_SCOPE,name:GENERAL_NAME}:(await c.query("SELECT id,name FROM campuses WHERE id=$1 AND active=true",[campusId])).rows[0];
       if(!campus)fail(409,"Campus no disponible.");
       await lockBox(c,u.id,campusId);
       const last=(await c.query("SELECT * FROM itcc_cash_boxes WHERE owner_user_id=$1 AND campus_id=$2 AND test_voided_at IS NULL ORDER BY id DESC LIMIT 1 FOR UPDATE",[u.id,campusId])).rows[0];
@@ -1456,7 +1472,7 @@ export function registerCashControl(app,render,requireStudentPortal){
       }else{
         boxId=(await c.query("INSERT INTO itcc_cash_boxes(owner_user_id,owner_name,campus_id,campus_name,manual_opened_at,owner_staff_label,owner_staff_department) VALUES($1,$2,$3,$4,clock_timestamp(),$5,$6) RETURNING id",[u.id,u.username,campusId,campus.name,identity.name,identity.department])).rows[0].id;
       }
-      await log(c,u,"OPEN_ITCC_CASH","CASHBOX",boxId,{campus_id:campusId,initial_balance:0,confirmed_existing:!!(last&&!last.closed_at)});
+      await log(c,u,"OPEN_ITCC_CASH","CASHBOX",boxId,{campus_id:campusId,initial_balance:0,scope:admin(u)?"ADMIN_GENERAL":"CAMPUS",confirmed_existing:!!(last&&!last.closed_at)});
     });
     res.redirect(303,"/finance/collect");
   }));
@@ -1551,7 +1567,7 @@ export function registerCashControl(app,render,requireStudentPortal){
     const chosenOwner=String(req.query.owner||"");
     const chosenStatus=String(req.query.status||"");
     const options=(key,name,value)=>Array.from(new Map(allRows.map(b=>[String(b[key]),b[name]])).entries()).sort((a,b)=>String(a[1]).localeCompare(String(b[1]),"es")).map(([k,n])=>'<option value="'+esc(k)+'" '+(k===value?"selected":"")+'>'+esc(n)+'</option>').join("");
-    const filterForm='<form class="row g-2 mb-3" method="get" action="/cash"><div class="col-md-3"><label class="form-label">Campus</label><select class="form-select" name="campus"><option value="">Todos</option>'+options("campus_id","campus_name",chosenCampus)+'</select></div><div class="col-md-3"><label class="form-label">Responsable</label><select class="form-select" name="owner"><option value="">Todos</option>'+options("owner_user_id","owner_name",chosenOwner)+'</select></div><div class="col-md-3"><label class="form-label">Estado</label><select class="form-select" name="status"><option value="">Todos</option>'+[["open","Abierta"],["pending","Pendiente / parcial"],["done","Conciliada"]].map(([k,n])=>'<option value="'+k+'" '+(k===chosenStatus?"selected":"")+'>'+n+'</option>').join("")+'</select></div><div class="col-md-3 d-flex align-items-end gap-2"><button class="btn btn-primary">Filtrar</button><a class="btn btn-outline-secondary" href="/cash">Limpiar</a></div></form>';
+    const filterForm='<form class="row g-2 mb-3" method="get" action="/cash"><div class="col-md-3"><label class="form-label">Caja / campus</label><select class="form-select" name="campus"><option value="">Todos</option>'+options("campus_id","campus_name",chosenCampus)+'</select></div><div class="col-md-3"><label class="form-label">Responsable</label><select class="form-select" name="owner"><option value="">Todos</option>'+options("owner_user_id","owner_name",chosenOwner)+'</select></div><div class="col-md-3"><label class="form-label">Estado</label><select class="form-select" name="status"><option value="">Todos</option>'+[["open","Abierta"],["pending","Pendiente / parcial"],["done","Conciliada"]].map(([k,n])=>'<option value="'+k+'" '+(k===chosenStatus?"selected":"")+'>'+n+'</option>').join("")+'</select></div><div class="col-md-3 d-flex align-items-end gap-2"><button class="btn btn-primary">Filtrar</button><a class="btn btn-outline-secondary" href="/cash">Limpiar</a></div></form>';
     const rows=allRows.filter(b=>(!chosenCampus||String(b.campus_id)===chosenCampus)&&(!chosenOwner||String(b.owner_user_id)===chosenOwner)&&(!chosenStatus||(chosenStatus==="open"&&!b.closed_at)||(chosenStatus==="pending"&&b.closed_at&&!reconciled(b))||(chosenStatus==="done"&&reconciled(b))));
     const open=rows.filter(b=>!b.closed_at && b.manual_opened_at);
     const pending=rows.filter(b=>b.closed_at&&!reconciled(b));
@@ -1575,12 +1591,18 @@ export function registerCashControl(app,render,requireStudentPortal){
   app.get("/cash/:id",...staff,cashHandler(async(req,res)=>{
     const b=await loadBox(req), u=req.session.user;
     const [moves,received,extraRows]=await Promise.all([movements(b),handovers(b),extras(b)]);
-    const rows=moves.map(m=>'<tr><td>'+esc(time(m.recorded_at))+'</td><td><a href="/finance/receipts/'+m.payment_id+'.pdf">'+folio("PG",m.payment_id)+'</a></td><td>'+esc(m.student_name)+'</td><td>'+esc(m.method)+'</td><td>'+money(m.amount)+'</td><td>'+esc(statusText(m))+(m.changed?' · Revisar':'')+'</td></tr>').join("");
-    const extraTable='<div class="card card-body mt-3"><h5>Boletos extra ('+b.extra_count+')</h5><p>'+priceGroups(extraRows).map(g=>esc(g.qty+" boletos a "+money(g.price)+" = "+money(g.total/100))).join(" · ")+'</p><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Fecha</th><th>Comprobante</th><th>Alumno</th><th>Cantidad</th><th>Precio</th><th>Método</th><th>Total</th><th>Estado</th></tr></thead><tbody>'+extraRows.map(x=>'<tr><td>'+esc(time(x.recorded_at))+'</td><td><a href="/finance/extra-receipts/'+x.sale_id+'">'+folio("BE",x.sale_id)+'</a></td><td>'+esc(x.student_name)+'</td><td>'+x.quantity+'</td><td>'+money(x.unit_price)+'</td><td>'+esc(x.method)+'</td><td>'+money(x.amount)+'</td><td>'+esc(statusText(x))+'</td></tr>').join("")+'</tbody></table></div></div>';
+    const rows=moves.map(m=>'<tr><td>'+esc(time(m.recorded_at))+'</td><td><a href="/finance/receipts/'+m.payment_id+'.pdf">'+folio("PG",m.payment_id)+'</a></td><td>'+esc(m.student_name)+'</td><td>'+esc(m.campus_name)+'</td><td>'+esc(m.method)+'</td><td>'+money(m.amount)+'</td><td>'+esc(statusText(m))+(m.changed?' · Revisar':'')+'</td></tr>').join("");
+    const extraTable='<div class="card card-body mt-3"><h5>Boletos extra ('+b.extra_count+')</h5><p>'+priceGroups(extraRows).map(g=>esc(g.qty+" boletos a "+money(g.price)+" = "+money(g.total/100))).join(" · ")+'</p><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Fecha</th><th>Comprobante</th><th>Alumno</th><th>Campus del alumno</th><th>Cantidad</th><th>Precio</th><th>Método</th><th>Total</th><th>Estado</th></tr></thead><tbody>'+extraRows.map(x=>'<tr><td>'+esc(time(x.recorded_at))+'</td><td><a href="/finance/extra-receipts/'+x.sale_id+'">'+folio("BE",x.sale_id)+'</a></td><td>'+esc(x.student_name)+'</td><td>'+esc(x.campus_name)+'</td><td>'+x.quantity+'</td><td>'+money(x.unit_price)+'</td><td>'+esc(x.method)+'</td><td>'+money(x.amount)+'</td><td>'+esc(statusText(x))+'</td></tr>').join("")+'</tbody></table></div></div>';
+    const breakdown=new Map();
+    for(const [kind,items] of [["package",moves],["extra",extraRows]])for(const m of items){
+      const key=String(m.campus_id),g=breakdown.get(key)||{name:m.campus_name,package:0,extra:0};
+      g[kind]+=cents(m.amount);breakdown.set(key,g);
+    }
+    const campusBreakdown=Number(b.campus_id)===GENERAL_SCOPE?'<div class="card card-body mt-3"><h5>Recaudación por campus del alumno</h5><p class="small text-muted">Importes originales de este corte, incluidos los movimientos que requieren revisión. No forman parte de las cajas de coordinadores.</p><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Campus</th><th>Paquetes</th><th>Boletos extra</th><th>Total</th></tr></thead><tbody>'+[...breakdown.values()].sort((a,b)=>String(a.name).localeCompare(String(b.name),"es")).map(g=>'<tr><td>'+esc(g.name)+'</td><td>'+money(g.package/100)+'</td><td>'+money(g.extra/100)+'</td><td>'+money((g.package+g.extra)/100)+'</td></tr>').join("")+'</tbody></table></div></div>':"";
     const history=received.map(h=>'<tr><td>'+folio("RC",h.id)+'</td><td>'+esc(time(h.created_at))+'</td><td>'+esc(h.receiver_name)+'</td><td>'+money(h.efectivo)+'</td><td>'+money(h.transfer)+'</td><td>'+money(h.tarjeta)+'</td><td>'+esc(h.note)+'</td><td>'+(h.has_evidence?'<a href="/cash/'+b.id+'/evidence/'+h.id+'">Ver evidencia</a>':'Sin evidencia')+'</td></tr>').join("");
     const close=!b.closed_at&&b.manual_opened_at?'<form method="post" action="/cash/'+b.id+'/close" onsubmit="return confirm(\'¿Cerrar este corte? Para volver a cobrar deberás abrir una nueva caja.\')">'+csrfInput(req)+'<button class="btn btn-warning">Cerrar corte</button></form>':"";
     const receive=admin(u)&&!b.test_voided_at&&b.closed_at&&!reconciled(b)?'<div class="card card-body mt-3"><h5>Registrar recepción administrativa</h5><p>Escribe solo lo que recibes ahora en efectivo y lo que verificas ahora en el banco. No repitas entregas anteriores. Los importes parciales mantienen el corte pendiente.</p><form method="post" action="/cash/'+b.id+'/receive" enctype="multipart/form-data">'+csrfInput(req)+keyInput()+'<div class="row g-2">'+labels.map((k,i)=>'<div class="col-md-4"><label class="form-label">'+methods[i]+'</label><input class="form-control" type="number" min="0" step="0.01" required name="'+k+'" value="0"><small>Pendiente: '+money((cents(b[k])-cents(b["received_"+k]))/100)+'</small></div>').join("")+'<div class="col-12"><label class="form-label">Observaciones / referencias bancarias</label><textarea name="note" class="form-control" maxlength="1000"></textarea></div><div class="col-12"><label class="form-label">Evidencia: acta firmada o comprobante de entrega (JPG, PNG, PDF, máximo 5 MB)</label><input type="file" name="evidence" class="form-control" accept="image/jpeg,image/png,application/pdf" required><small>Descarga el acta, fírmala con la coordinadora y adjunta una foto o escaneo antes de confirmar.</small></div></div><button class="btn btn-success mt-3">Confirmar recepción</button></form></div>':"";
-    page(req,res,"Detalle de caja",'<a href="/cash" class="btn btn-outline-secondary mb-3">Volver a cortes</a><div class="card card-body"><div class="d-flex justify-content-between flex-wrap gap-2"><h3>'+folio("CC",b.id)+'</h3>'+badge(b)+'</div><p>'+esc(b.owner_name)+' · '+esc(b.campus_name)+'</p><p>Apertura: '+esc(time(b.opened_at))+' | Cierre: '+esc(time(b.closed_at))+'</p><p>Cerró: '+esc(b.closed_by_name||'—')+'</p>'+categorySummary(b)+summaryTable(b)+alertBox(b)+'<div class="d-flex flex-wrap gap-2">'+close+(!b.test_voided_at&&(b.closed_at||!b.manual_opened_at)&&Number(b.owner_user_id)===Number(u.id)?'<a class="btn btn-outline-primary" href="/cash/open?campus='+b.campus_id+'">Abrir caja</a>':'')+'<a class="btn btn-primary" href="/cash/'+b.id+'/pdf">Descargar '+(b.test_voided_at?"acta anulada":b.closed_at?"acta de corte":"estado de caja")+' PDF</a><a class="btn btn-outline-success" href="/cash?report=1&amp;campus='+b.campus_id+'">Concentrado Excel del campus</a></div></div>'+receive+'<div class="card card-body mt-3"><h5>Abonos de paquetes ('+b.package_count+')</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Fecha</th><th>Folio</th><th>Alumno</th><th>Método</th><th>Importe</th><th>Estado actual</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'+extraTable+'<div class="card card-body mt-3"><h5>Recepciones registradas</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Folio</th><th>Fecha</th><th>Recibió</th><th>Efectivo</th><th>Transferencia</th><th>Tarjeta</th><th>Observaciones</th><th>Evidencia</th></tr></thead><tbody>'+(history||'<tr><td colspan="8">Sin recepciones.</td></tr>')+'</tbody></table></div></div>');
+    page(req,res,"Detalle de caja",'<a href="/cash" class="btn btn-outline-secondary mb-3">Volver a cortes</a><div class="card card-body"><div class="d-flex justify-content-between flex-wrap gap-2"><h3>'+folio("CC",b.id)+'</h3>'+badge(b)+'</div><p>'+esc(b.owner_name)+' · '+esc(b.campus_name)+'</p><p>Apertura: '+esc(time(b.opened_at))+' | Cierre: '+esc(time(b.closed_at))+'</p><p>Cerró: '+esc(b.closed_by_name||'—')+'</p>'+categorySummary(b)+summaryTable(b)+alertBox(b)+'<div class="d-flex flex-wrap gap-2">'+close+(!b.test_voided_at&&(b.closed_at||!b.manual_opened_at)&&Number(b.owner_user_id)===Number(u.id)?'<a class="btn btn-outline-primary" href="/cash/open?campus='+b.campus_id+'">Abrir caja</a>':'')+'<a class="btn btn-primary" href="/cash/'+b.id+'/pdf">Descargar '+(b.test_voided_at?"acta anulada":b.closed_at?"acta de corte":"estado de caja")+' PDF</a><a class="btn btn-outline-success" href="/cash?report=1&amp;'+(Number(b.campus_id)===GENERAL_SCOPE?'cut='+b.id:'campus='+b.campus_id)+'">'+(Number(b.campus_id)===GENERAL_SCOPE?'Concentrado Excel de esta caja':'Concentrado Excel del campus')+'</a></div></div>'+campusBreakdown+receive+'<div class="card card-body mt-3"><h5>Abonos de paquetes ('+b.package_count+')</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Fecha</th><th>Folio</th><th>Alumno</th><th>Campus del alumno</th><th>Método</th><th>Importe</th><th>Estado actual</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'+extraTable+'<div class="card card-body mt-3"><h5>Recepciones registradas</h5><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Folio</th><th>Fecha</th><th>Recibió</th><th>Efectivo</th><th>Transferencia</th><th>Tarjeta</th><th>Observaciones</th><th>Evidencia</th></tr></thead><tbody>'+(history||'<tr><td colspan="8">Sin recepciones.</td></tr>')+'</tbody></table></div></div>');
   }));
   app.get("/cash/:id/pdf",...staff,cashHandler(async(req,res)=>{
     const issuer=requireStaffName(req.session.user);

@@ -1,4 +1,4 @@
-// ITCC 3.0: tarifas, apertura comprobable, alertas y autenticidad documental.
+// ITCC 3.2: edición versionada de tarifas, apertura comprobable, alertas y autenticidad documental.
 import crypto from "node:crypto";
 import QRCode from "qrcode";
 import bcrypt from "bcryptjs";
@@ -12,7 +12,7 @@ const folio=(kind,id)=>kind+"-"+String(id).padStart(8,"0");
 const today=()=>{const parts=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:tz,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date()).map(x=>[x.type,x.value]));return parts.year+"-"+parts.month+"-"+parts.day;};
 const admin=u=>u?.role==="ADMIN";
 const int=v=>Number.isSafeInteger(Number(v))&&Number(v)>0&&Number(v)<=2147483647?Number(v):null;
-const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+const validDate=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 const price=v=>/^\d{1,7}(\.\d{1,2})?$/.test(String(v))&&Number(v)>0?Number(v).toFixed(2):null;
 const token=req=>req.session.financeCsrf ||= crypto.randomBytes(32).toString("hex");
 const csrf=req=>'<input type="hidden" name="finance_csrf" value="'+esc(token(req))+'">';
@@ -36,6 +36,7 @@ export async function prepareFinanceCenter(){
       CHECK((first_from IS NULL AND first_to IS NULL AND first_minimum IS NULL) OR
         (first_from IS NOT NULL AND first_to IS NOT NULL AND first_to>=first_from AND first_minimum>0))
     );
+    ALTER TABLE itcc_extra_tariffs ADD COLUMN IF NOT EXISTS replaced_by_id INTEGER;
     ALTER TABLE extra_ticket_sales ADD COLUMN IF NOT EXISTS itcc_tariff_id INTEGER, ADD COLUMN IF NOT EXISTS itcc_tariff_label TEXT,
       ADD COLUMN IF NOT EXISTS itcc_automatic_unit_price NUMERIC(14,2),
       ADD COLUMN IF NOT EXISTS itcc_price_override_reason TEXT,
@@ -119,22 +120,96 @@ export function registerFinanceCenter(app,render,requireStudentPortal,{cashRows,
   const page=(req,res,title,body)=>render(req,res,"layout",{title,active:"finance_center",body});
   const card=(title,body)=>'<div class="card card-body mb-3"><h5>'+esc(title)+'</h5>'+body+'</div>';
   const field=(label,name,type="text",extra="")=>'<div class="col-md-4"><label class="form-label">'+esc(label)+'</label><input class="form-control" name="'+name+'" type="'+type+'" '+extra+'></div>';
-  const ruleTable=(rules,req,editable)=>'<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Tarifa / aviso</th><th>Campus</th><th>Venta</th><th>Primer abono</th><th>Precio</th><th>Estado</th></tr></thead><tbody>'+rules.map(r=>'<tr><td><strong>'+esc(r.label)+'</strong><div style="white-space:pre-wrap">'+esc(r.description)+'</div></td><td>'+esc(r.campus_name||"Todos")+'</td><td>'+esc(r.from_day)+' al '+esc(r.to_day)+'</td><td>'+(r.first_minimum!=null?esc(r.first_from_day)+' al '+esc(r.first_to_day)+' · mínimo '+money(r.first_minimum):"Sin requisito")+'</td><td>'+money(r.unit_price)+'</td><td>'+(!r.enabled?"Desactivada":r.to_day<today()?"Finalizada":r.from_day>today()?"Programada":"Vigente")+(editable&&r.enabled?'<form method="post" action="/settings/tariffs/'+r.id+'/disable">'+csrf(req)+'<button class="btn btn-sm btn-outline-danger mt-1">Desactivar</button></form>':"")+'</td></tr>').join("")+'</tbody></table></div>';
-  app.get("/settings/tariffs",...staff,safe(async(req,res)=>{
+  const ruleStatus=r=>r.replaced_by_id?"Sustituida":!r.enabled?"Desactivada":r.to_day<today()?"Finalizada":r.from_day>today()?"Programada":"Vigente";
+  const ruleTable=(rules,req,editable)=>'<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Tarifa / aviso</th><th>Campus</th><th>Venta</th><th>Primer abono</th><th>Precio</th><th>Estado</th></tr></thead><tbody>'+rules.map(r=>'<tr><td><strong>'+esc(r.label)+'</strong><div style="white-space:pre-wrap">'+esc(r.description)+'</div></td><td>'+esc(r.campus_name||"Todos")+'</td><td>'+esc(r.from_day)+' al '+esc(r.to_day)+'</td><td>'+(r.first_minimum!=null?esc(r.first_from_day)+' al '+esc(r.first_to_day)+' · mínimo '+money(r.first_minimum):"Sin requisito")+'</td><td>'+money(r.unit_price)+'</td><td>'+ruleStatus(r)+(editable&&r.enabled?'<div class="d-flex flex-wrap gap-1 mt-1"><a class="btn btn-sm btn-outline-primary" href="/settings/tariffs/'+r.id+'/edit">Editar tarifa</a><form method="post" action="/settings/tariffs/'+r.id+'/disable">'+csrf(req)+'<button class="btn btn-sm btn-outline-danger">Desactivar</button></form></div>':"")+(editable&&r.replaced_by_id?'<div class="small text-muted">Versión #'+esc(r.id)+' · sustituida por #'+esc(r.replaced_by_id)+'</div>':"")+'</td></tr>').join("")+'</tbody></table></div>';
+  const campusChoices=async(original=null)=>{
     const campuses=(await q("SELECT id,name FROM campuses WHERE active=true ORDER BY name")).rows;
-    page(req,res,"Tarifas y promociones",'<h3>Tarifas y promociones</h3><p>Solo Administración General fija el precio. Programa una tarifa general y una promoción con requisito de primer abono; la promoción tiene prioridad. Sin tarifa vigente no se vende boleto extra.</p>'+card("Nueva tarifa",'<form method="post" action="/settings/tariffs">'+csrf(req)+'<div class="row g-3">'+field("Nombre de la tarifa","label","text","required maxlength=100")+field("Precio por boleto (MXN)","unit_price","number","required min=0.01 step=0.01 max=9999999")+'<div class="col-md-4"><label>Campus</label><select class="form-select" name="campus_id"><option value="">Todos los campus</option>'+campuses.map(c=>'<option value="'+c.id+'">'+esc(c.name)+'</option>').join("")+'</select></div>'+field("Venta desde","sale_from","date","required")+field("Venta hasta (inclusive)","sale_to","date","required")+'<div class="col-12"><label>Descripción / aviso para coordinadores</label><textarea class="form-control" name="description" maxlength=2000 rows=3></textarea></div><div class="col-12"><label><input type="checkbox" name="conditional" value="1"> Solo alumnos cuyo primer abono cumpla el requisito</label><p class="small">Completa estas tres fechas/importes únicamente si marcaste la casilla.</p></div>'+field("Primer abono desde","first_from","date")+field("Primer abono hasta (inclusive)","first_to","date")+field("Mínimo del primer abono (MXN)","first_minimum","number","min=0.01 step=0.01 max=9999999")+'</div><button class="btn btn-primary mt-3">Guardar tarifa</button></form>')+card("Tarifas registradas",ruleTable(await getRules(),req,true)));
-  }));
+    if(original?.campus_id!=null&&!campuses.some(c=>Number(c.id)===Number(original.campus_id)))campuses.push({id:original.campus_id,name:(original.campus_name||"Campus "+original.campus_id)+" (inactivo)"});
+    return campuses;
+  };
+  const tariffForm=(req,campuses,values={},editingId=null)=>{
+    const v=values,conditional=v.conditional==="1"||(v.conditional===undefined&&v.first_minimum!=null&&v.first_minimum!=="");
+    const val=x=>' value="'+esc(x??"")+'"';
+    return '<form method="post" action="/settings/tariffs'+(editingId?'/'+editingId+'/edit':'')+'">'+csrf(req)+'<div class="row g-3">'+
+      field("Nombre de la tarifa","label","text","required maxlength=100"+val(v.label))+
+      field("Precio por boleto (MXN)","unit_price","number","required min=0.01 step=0.01 max=9999999"+val(v.unit_price))+
+      '<div class="col-md-4"><label>Campus</label><select class="form-select" name="campus_id"><option value="">Todos los campus</option>'+campuses.map(c=>'<option value="'+esc(c.id)+'"'+(Number(v.campus_id)===Number(c.id)?' selected':'')+'>'+esc(c.name)+'</option>').join("")+'</select></div>'+
+      field("Venta desde","sale_from","date","required"+val(v.from_day??v.sale_from))+
+      field("Venta hasta (inclusive)","sale_to","date","required"+val(v.to_day??v.sale_to))+
+      '<div class="col-12"><label>Descripción / aviso para coordinadores</label><textarea class="form-control" name="description" maxlength=2000 rows=3>'+esc(v.description??"")+'</textarea></div>'+
+      '<div class="col-12"><label><input type="checkbox" name="conditional" value="1"'+(conditional?' checked':'')+'> Solo alumnos cuyo primer abono cumpla el requisito</label><p class="small">Completa estas tres fechas/importes únicamente si marcaste la casilla.</p></div>'+
+      field("Primer abono desde","first_from","date",val(v.first_from_day??v.first_from))+
+      field("Primer abono hasta (inclusive)","first_to","date",val(v.first_to_day??v.first_to))+
+      field("Mínimo del primer abono (MXN)","first_minimum","number","min=0.01 step=0.01 max=9999999"+val(v.first_minimum))+
+      '</div><div class="mt-3 d-flex flex-wrap gap-2"><button class="btn btn-primary">'+(editingId?'Guardar cambios':'Guardar tarifa')+'</button>'+(editingId?'<a class="btn btn-outline-secondary" href="/settings/tariffs">Cancelar</a>':'')+'</div></form>';
+  };
+  const tariffValues=b=>{
+    const label=String(b.label||"").trim(),description=String(b.description||"").trim(),p=price(b.unit_price),campus=b.campus_id?int(b.campus_id):null,conditional=b.conditional==="1",f=conditional?String(b.first_from||""):null,t=conditional?String(b.first_to||""):null,min=conditional?price(b.first_minimum):null;
+    if(!label||label.length>100||description.length>2000||!p||(b.campus_id&&!campus)||!validDate(b.sale_from)||!validDate(b.sale_to)||b.sale_to<b.sale_from||(conditional&&(!validDate(f)||!validDate(t)||t<f||!min)))throw err(400,"Revisa los importes y fechas de la tarifa.");
+    return {label,description,unit_price:p,campus_id:campus,sale_from:b.sale_from,sale_to:b.sale_to,first_from:f,first_to:t,first_minimum:min};
+  };
+  const tariffSnapshot=r=>({label:r.label,description:r.description,unit_price:Number(r.unit_price).toFixed(2),campus_id:r.campus_id==null?null:Number(r.campus_id),sale_from:r.from_day,sale_to:r.to_day,first_from:r.first_from_day??null,first_to:r.first_to_day??null,first_minimum:r.first_minimum==null?null:Number(r.first_minimum).toFixed(2)});
+  const validateTariff=async(c,v,old=null)=>{
+    if(v.campus_id&&Number(old?.campus_id)!==v.campus_id&&!(await c.query("SELECT id FROM campuses WHERE id=$1 AND active=true",[v.campus_id])).rows.length)throw err(400,"Campus inválido.");
+    const conflicts=await c.query(`SELECT id FROM itcc_extra_tariffs WHERE enabled AND campus_id IS NOT DISTINCT FROM $1::integer AND (first_minimum IS NOT NULL)=$2::boolean AND sale_from<=$3::date AND sale_to>=$4::date AND ($5::integer IS NULL OR id<>$5::integer) LIMIT 1`,[v.campus_id,v.first_minimum!==null,v.sale_to,v.sale_from,old?.id??null]);
+    if(conflicts.rows.length)throw err(409,"Existe otra tarifa del mismo tipo y campus en esas fechas. Ajusta el intervalo o desactiva la otra tarifa.");
+  };
+  const insertTariff=async(c,v,u)=>(await c.query("INSERT INTO itcc_extra_tariffs(label,description,unit_price,campus_id,sale_from,sale_to,first_from,first_to,first_minimum,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",[v.label,v.description,v.unit_price,v.campus_id,v.sale_from,v.sale_to,v.first_from,v.first_to,v.first_minimum,u.id])).rows[0].id;
+  const renderTariffs=async(req,res,values={},errorMessage="")=>{
+    const [campuses,rules]=await Promise.all([campusChoices(),getRules()]);
+    const history=rules.filter(r=>r.replaced_by_id);
+    page(req,res,"Tarifas y promociones",'<h3>Tarifas y promociones</h3><p>Solo Administración General fija el precio. Programa una tarifa general y una promoción con requisito de primer abono; la promoción tiene prioridad. Sin tarifa vigente no se vende boleto extra.</p>'+(req.query?.updated==="1"?'<div class="alert alert-success">Tarifa actualizada. Los cobros ya registrados no se modificaron.</div>':"")+(errorMessage?'<div class="alert alert-danger">'+esc(errorMessage)+'</div>':"")+card("Nueva tarifa",tariffForm(req,campuses,values))+card("Tarifas registradas",ruleTable(rules.filter(r=>!r.replaced_by_id),req,true))+(history.length?card("Historial de cambios",'<details><summary>Ver versiones anteriores ('+history.length+')</summary>'+ruleTable(history,req,true)+'</details>'):""));
+  };
+  const renderEdit=async(req,res,original,values=original,errorMessage="")=>{
+    page(req,res,"Editar tarifa",'<h3>Editar tarifa</h3><p>Corrige la información. Los cambios aplican a futuras ventas; los comprobantes y cobros anteriores conservan su precio original.</p>'+(errorMessage?'<div class="alert alert-danger">'+esc(errorMessage)+'</div>':"")+card("Datos de la tarifa",tariffForm(req,await campusChoices(original),values,original.id)));
+  };
+  app.get("/settings/tariffs",...staff,safe(async(req,res)=>{await renderTariffs(req,res);}));
   app.post("/settings/tariffs",...staff,safe(async(req,res)=>{
     if(!check(req))throw err(403,"Formulario vencido.");
-    const b=req.body,label=String(b.label||"").trim(),description=String(b.description||"").trim(),p=price(b.unit_price),campus=b.campus_id?int(b.campus_id):null,conditional=b.conditional==="1",f=conditional?String(b.first_from||""):null,t=conditional?String(b.first_to||""):null,min=conditional?price(b.first_minimum):null;
-    if(!label||label.length>100||description.length>2000||!p||(b.campus_id&&!campus)||!validDate(b.sale_from)||!validDate(b.sale_to)||b.sale_to<b.sale_from||(conditional&&(!validDate(f)||!validDate(t)||t<f||!min)))throw err(400,"Revisa los importes y fechas de la tarifa.");
-    await financeTransaction(async c=>{await lockTariffs(c);
-      if(campus&&!(await c.query("SELECT id FROM campuses WHERE id=$1 AND active=true",[campus])).rows.length)throw err(400,"Campus inválido.");
-      const r=(await c.query(`SELECT id FROM itcc_extra_tariffs WHERE enabled AND campus_id IS NOT DISTINCT FROM $1::integer AND (first_minimum IS NOT NULL)=$2::boolean AND sale_from<=$3::date AND sale_to>=$4::date LIMIT 1`,[campus,conditional,b.sale_to,b.sale_from])).rows;
-      if(r.length)throw err(409,"Existe otra tarifa del mismo tipo y campus en esas fechas. Desactívala o ajusta el intervalo.");
-      const id=(await c.query("INSERT INTO itcc_extra_tariffs(label,description,unit_price,campus_id,sale_from,sale_to,first_from,first_to,first_minimum,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",[label,description,p,campus,b.sale_from,b.sale_to,f,t,min,req.session.user.id])).rows[0].id;
-      await audit(c,req.session.user,"CREATE_TARIFF","TARIFF",id,{label,unit_price:p,sale_from:b.sale_from,sale_to:b.sale_to,first_from:f,first_to:t,first_minimum:min,campus_id:campus});
-    });res.redirect(303,"/settings/tariffs");
+    try{
+      const v=tariffValues(req.body);
+      await financeTransaction(async c=>{await lockTariffs(c);await validateTariff(c,v);const id=await insertTariff(c,v,req.session.user);await audit(c,req.session.user,"CREATE_TARIFF","TARIFF",id,v);});
+    }catch(e){if(e.status===400||e.status===409){res.status(e.status);return renderTariffs(req,res,{...req.body,conditional:req.body.conditional==="1"?"1":"0"},e.publicMessage);}throw e;}
+    res.redirect(303,"/settings/tariffs");
+  }));
+  app.get("/settings/tariffs/:id/edit",...staff,safe(async(req,res)=>{
+    if(!admin(req.session.user))throw err(403,"No autorizado.");
+    const tariffId=int(req.params.id);
+    if(!tariffId)throw err(400,"Tarifa inválida.");
+    const original=(await getRules()).find(r=>Number(r.id)===tariffId&&r.enabled);
+    if(!original)throw err(409,"La tarifa ya no está habilitada. Vuelve a Tarifas y promociones.");
+    await renderEdit(req,res,original);
+  }));
+  app.post("/settings/tariffs/:id/edit",...staff,safe(async(req,res)=>{
+    if(!admin(req.session.user)||!check(req))throw err(403,"Formulario vencido o no autorizado.");
+    const tariffId=int(req.params.id);
+    if(!tariffId)throw err(400,"Tarifa inválida.");
+    try{
+      const v=tariffValues(req.body);
+      await financeTransaction(async c=>{
+        await lockTariffs(c);
+        const original=(await c.query(rulesSQL+" WHERE t.id=$1 FOR UPDATE OF t",[tariffId])).rows[0];
+        if(!original?.enabled)throw err(409,"La tarifa fue modificada o desactivada. Vuelve al listado para cargar la versión vigente.");
+        const before=tariffSnapshot(original);
+        if(JSON.stringify(before)===JSON.stringify(v))return;
+        await validateTariff(c,v,original);
+        // Conserva la regla anterior y su ID para todos los recibos ya registrados;
+        // la versión nueva tiene otro ID, por lo que los formularios de caja antiguos se rechazan.
+        const newId=await insertTariff(c,v,req.session.user);
+        const retired=await c.query("UPDATE itcc_extra_tariffs SET enabled=false,disabled_by=$1,disabled_at=NOW(),replaced_by_id=$2 WHERE id=$3 AND enabled RETURNING id",[req.session.user.id,newId,tariffId]);
+        if(retired.rows.length!==1)throw err(409,"La tarifa ya no está habilitada.");
+        await audit(c,req.session.user,"EDIT_TARIFF","TARIFF",newId,{previous_id:tariffId,new_id:newId,before,after:v});
+      });
+    }catch(e){
+      if(e.status===400||e.status===409){
+        const original=(await getRules()).find(r=>Number(r.id)===tariffId&&r.enabled);
+        res.status(e.status);
+        if(!original)return renderTariffs(req,res,{},e.publicMessage);
+        return renderEdit(req,res,original,{...req.body,conditional:req.body.conditional==="1"?"1":"0"},e.publicMessage);
+      }
+      throw e;
+    }
+    res.redirect(303,"/settings/tariffs?updated=1");
   }));
   app.post("/settings/tariffs/:id/disable",...staff,safe(async(req,res)=>{if(!check(req)||!int(req.params.id))throw err(403,"Formulario inválido.");await financeTransaction(async c=>{await lockTariffs(c);const r=await c.query("UPDATE itcc_extra_tariffs SET enabled=false,disabled_by=$1,disabled_at=NOW() WHERE id=$2 AND enabled RETURNING id",[req.session.user.id,int(req.params.id)]);if(r.rows.length)await audit(c,req.session.user,"DISABLE_TARIFF","TARIFF",int(req.params.id),{});});res.redirect(303,"/settings/tariffs");}));
   app.get("/finance/promotions",requireAuth,requireRole("ADMIN","CAJERO"),safe(async(req,res)=>{const u=req.session.user;if(!admin(u)&&!hasPermission(u,"create_extra_tickets"))throw err(403,"No autorizado.");const rules=(await getRules()).filter(r=>r.enabled&&r.to_day>=today()&&(admin(u)||r.campus_id==null||u.campuses.includes(Number(r.campus_id))));page(req,res,"Promociones",'<h3>Tarifas y avisos de Administración General</h3>'+card("Vigentes y programadas",ruleTable(rules,req,false)));}));
