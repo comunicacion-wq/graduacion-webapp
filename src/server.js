@@ -256,6 +256,18 @@ async function catalogs() {
   };
 }
 
+// Catálogos de consulta histórica. No cambia los catálogos de altas ni cobranza.
+async function academicHistoryCatalogs(user) {
+  const permitted = (user.campuses || []).map(Number)
+    .filter(id => Number.isSafeInteger(id) && id > 0);
+  const [campuses, periods, years] = await Promise.all([
+    q("SELECT id, name, active FROM campuses WHERE ($1::int[] IS NULL OR id = ANY($1::int[])) ORDER BY name", [user.role === "ADMIN" ? null : permitted]),
+    q("SELECT id, name, active FROM graduation_periods ORDER BY id"),
+    q("SELECT id, year, active FROM graduation_years ORDER BY year DESC")
+  ]);
+  return { campuses: campuses.rows, periods: periods.rows, years: years.rows };
+}
+
 // helper: apply filters to students query and compute balances inline
 function studentQueryWhere(filters, user) {
   const w = [];
@@ -491,15 +503,28 @@ app.get("/", requireAuth,
       const filters = {
         campus_id: req.query.campus_id || "",
         period_id: req.query.period_id || "",
-        year_id: req.query.year_id || ""
+        year_id: req.query.year_id || "",
+        status: ["ACTIVE", "GRADUATED", "ALL"].includes(req.query.status)
+          ? req.query.status : ""
       };
 
-      const cats = await catalogs();
-
       const user = req.session.user;
+      const cats = await academicHistoryCatalogs(user);
+      // Automático: operación vigente sin periodo/año; consulta completa
+      // al seleccionar un periodo o año. No modifica ningún estatus.
+      const dashboardStatus = filters.status ||
+        (filters.period_id || filters.year_id ? "ALL" : "ACTIVE");
 
       const { where, params } =
-        studentQueryWhere(filters, user);
+        studentQueryWhere({ ...filters, status: dashboardStatus }, user);
+      const historyScope = studentQueryWhere({ ...filters, status: "ALL" }, user);
+      const historyResult = await q(`
+        SELECT COUNT(*) FILTER (WHERE COALESCE(s.status, 'ACTIVE') = 'ACTIVE')::int AS active,
+               COUNT(*) FILTER (WHERE COALESCE(s.status, 'ACTIVE') = 'GRADUATED')::int AS graduated
+        FROM students s
+        ${historyScope.where}
+      `, historyScope.params);
+      const historyCounts = historyResult.rows[0];
 
       const extraScope =
         user.role === "CAJERO" &&
@@ -514,6 +539,7 @@ const result = await q(`
 
       s.id,
       s.campus_id,
+      COALESCE(s.status, 'ACTIVE') AS student_status,
 
       COALESCE(c.name, 'Sin campus asignado')
         AS campus_name,
@@ -572,6 +598,8 @@ const result = await q(`
     campus_name,
 
     COUNT(*)::int AS total_students,
+    COUNT(*) FILTER (WHERE student_status = 'ACTIVE')::int AS active_students,
+    COUNT(*) FILTER (WHERE student_status = 'GRADUATED')::int AS graduated_students,
 
     COUNT(*) FILTER (
       WHERE in_billing
@@ -778,7 +806,7 @@ ticketMetrics = ticketResult.rows[0];
 }
 
 const periodScope = studentQueryWhere(
-  { ...filters, period_id: "" },
+  { ...filters, period_id: "", status: filters.status || "ALL" },
   user
 );
 
@@ -790,7 +818,9 @@ const periodResult = await q(`
 
       gp.id AS period_id,
       gp.name AS period_name,
+      gy.id AS year_id,
       gy.year AS year_name,
+      COALESCE(s.status, 'ACTIVE') AS student_status,
 
       (
         COALESCE(s.billing_active, false)
@@ -845,9 +875,12 @@ const periodResult = await q(`
 
     period_id,
     period_name,
+    year_id,
     year_name,
 
     COUNT(*)::int AS total_students,
+    COUNT(*) FILTER (WHERE student_status = 'ACTIVE')::int AS active_students,
+    COUNT(*) FILTER (WHERE student_status = 'GRADUATED')::int AS graduated_students,
 
     COUNT(*) FILTER (
       WHERE in_billing
@@ -873,7 +906,7 @@ const periodResult = await q(`
 
   FROM period_data
 
-  GROUP BY period_id, period_name, year_name
+  GROUP BY period_id, period_name, year_id, year_name
 
   ORDER BY year_name DESC, period_id ASC
 
@@ -896,6 +929,8 @@ res.render("dashboard", {
   ...cats,
   campuses,
   filters,
+  dashboardStatus,
+  historyCounts,
   metrics,
   campusMetrics,
   financial,
@@ -1723,7 +1758,7 @@ const filters = {
   portal_status: req.query.portal_status || "",
   q: req.query.q || ""
 };
-  const cats = await catalogs();
+  const cats = { ...(await catalogs()), ...(await academicHistoryCatalogs(listUser)) };
   const grades = await q(`
   SELECT DISTINCT grade
   FROM students
@@ -1737,7 +1772,9 @@ const groups = await q(`
   WHERE "group" IS NOT NULL AND "group" <> ''
   ORDER BY "group"
 `);
-  const { where, params } = studentQueryWhere(filters, req.session.user);
+  const scope = studentQueryWhere(filters, req.session.user);
+  const where = scope.where || "WHERE TRUE";
+  const params = scope.params;
 const queryParams = [...params];
 
 let refundCondition = "";
@@ -1930,7 +1967,8 @@ res.render("students_list", {
   totalBillingActive,
   totalPortalReady,
   totalMissingPortal,
-  packageSummary
+  packageSummary,
+  studentStatusCsrf: listUser.role === "ADMIN" ? cashCsrf(req) : ""
 }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Alumnos", active:"students", body });
@@ -3588,6 +3626,44 @@ app.post("/students/:id/graduate", requireAuth, requireRole("ADMIN"), async (req
 
   flash(req, "success", "Alumno marcado como egresado correctamente.");
   res.redirect("/students");
+});
+// Revertir únicamente el egreso académico, con registro de auditoría atómico.
+app.post("/students/:id/reactivate", requireAuth, requireRole("ADMIN"), async (req, res) => {
+  if (req.session.user?.role !== "ADMIN") return res.status(403).send("Solo administración puede reactivar alumnos.");
+  if (!req.session.cashCsrf || typeof req.body.cash_csrf !== "string" ||
+      req.body.cash_csrf !== req.session.cashCsrf) {
+    flash(req, "danger", "Formulario vencido. Vuelve a buscar al alumno.");
+    return res.redirect("/students?status=GRADUATED");
+  }
+  const studentId = Number(req.params.id);
+  if (!Number.isInteger(studentId) || studentId <= 0 || studentId > 2147483647) {
+    return res.status(400).send("Alumno no válido");
+  }
+  try {
+    const changed = await q(`
+      WITH restored AS (
+        UPDATE students SET status = 'ACTIVE'
+        WHERE id = $1::int AND status = 'GRADUATED'
+        RETURNING id
+      )
+      INSERT INTO audit_log (actor_user_id, action, entity, entity_id, details)
+      SELECT $2::int, 'REACTIVATE_STUDENT', 'STUDENT', id, $3::jsonb
+      FROM restored
+      RETURNING entity_id
+    `, [studentId, req.session.user.id, {
+      previous_status: "GRADUATED", new_status: "ACTIVE", reason: "Corrección de egreso académico"
+    }]);
+    if (!changed.rows.length) {
+      flash(req, "warning", "El alumno no existe o ya no está egresado.");
+      return res.redirect("/students?status=GRADUATED");
+    }
+    flash(req, "success", "Alumno reactivado. No se modificaron sus pagos, cobranza ni boletos.");
+    return res.redirect("/students?q=" + encodeURIComponent(String(studentId)));
+  } catch (err) {
+    console.error("Error reactivando alumno:", err);
+    flash(req, "danger", "No se pudo reactivar al alumno. Revisa su estatus antes de reintentar.");
+    return res.redirect("/students?status=GRADUATED");
+  }
 });
 app.post("/students/graduate-filtered", requireAuth, requireRole("ADMIN"), async (req, res) => {
   const { campus_id, shift_id, period_id, year_id } = req.body;

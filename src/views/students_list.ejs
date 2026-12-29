@@ -28,7 +28,7 @@
     <select class="form-select" name="campus_id">
       <option value="">Campus (Todos)</option>
       <% campuses.forEach(c => { %>
-        <option value="<%= c.id %>" <%= String(filters.campus_id)===String(c.id) ? 'selected':'' %>><%= c.name %></option>
+        <option value="<%= c.id %>" <%= String(filters.campus_id)===String(c.id) ? 'selected':'' %>><%= c.name %><%= c.active === false ? " (inactivo)" : "" %></option>
       <% }) %>
     </select>
   </div>
@@ -46,7 +46,7 @@
     <select class="form-select" name="period_id">
       <option value="">Periodo (Todos)</option>
       <% periods.forEach(p => { %>
-        <option value="<%= p.id %>" <%= String(filters.period_id)===String(p.id) ? 'selected':'' %>><%= p.name %></option>
+        <option value="<%= p.id %>" <%= String(filters.period_id)===String(p.id) ? 'selected':'' %>><%= p.name %><%= p.active === false ? " (archivado)" : "" %></option>
       <% }) %>
     </select>
   </div>
@@ -55,7 +55,7 @@
     <select class="form-select" name="year_id">
       <option value="">Año (Todos)</option>
       <% years.forEach(y => { %>
-        <option value="<%= y.id %>" <%= String(filters.year_id)===String(y.id) ? 'selected':'' %>><%= y.year %></option>
+        <option value="<%= y.id %>" <%= String(filters.year_id)===String(y.id) ? 'selected':'' %>><%= y.year %><%= y.active === false ? " (archivado)" : "" %></option>
       <% }) %>
     </select>
   </div>
@@ -147,7 +147,7 @@
     <button class="btn btn-secondary" type="submit">Filtrar</button>
   </div>
 </form>
-<% if (user.role === "ADMIN") { %>
+<% if (user.role === "ADMIN" && filters.status !== "GRADUATED") { %>
 <form method="POST" action="/students/graduate-filtered"
       onsubmit="return confirm('¿Seguro que deseas egresar todos los alumnos filtrados por periodo y año?');"
       class="mb-3 d-flex justify-content-end gap-2">
@@ -219,6 +219,9 @@
 </div>
 <form method="POST" action="/students/billing-multiple" id="bulkActionForm">
   <% if (user.role === "ADMIN") { %>
+    <input type="hidden" name="cash_csrf" value="<%= studentStatusCsrf %>">
+  <% } %>
+  <% if (user.role === "ADMIN") { %>
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div class="form-check">
       <input class="form-check-input" type="checkbox" id="selectAllStudents">
@@ -283,6 +286,15 @@
             </td>
             <td>
               <%= s.full_name %>
+              <div class="mt-1">
+                <% if (s.status === "GRADUATED") { %>
+                  <span class="badge bg-secondary">EGRESADO</span>
+                <% } else if (!s.status || s.status === "ACTIVE") { %>
+                  <span class="badge bg-success">ACTIVO</span>
+                <% } else { %>
+                  <span class="badge bg-secondary"><%= s.status %></span>
+                <% } %>
+              </div>
 <% if (s.has_refund) { %>
 
   <div style="margin-top:5px;">
@@ -369,16 +381,28 @@
 <% } %>
 
     <% if (user.role === "ADMIN") { %>
-<button
-      type="submit"
-      formaction="/students/<%= s.id %>/graduate"
-      formmethod="POST"
-      class="btn btn-sm btn-outline-secondary"
-      onclick="return confirm('¿Marcar alumno como egresado?');"
-    >
-      Egresar
-    </button>
-<% } %>
+      <% if (s.status === "GRADUATED") { %>
+        <button
+          type="submit"
+          formaction="/students/<%= s.id %>/reactivate"
+          formmethod="POST"
+          class="btn btn-sm btn-outline-success"
+          onclick="return confirm('¿Reactivar a este alumno? Solo se corregirá su estatus académico. Sus pagos, cobranza y boletos permanecerán sin cambios.');"
+        >
+          Reactivar alumno
+        </button>
+      <% } else if (!s.status || s.status === "ACTIVE") { %>
+        <button
+          type="submit"
+          formaction="/students/<%= s.id %>/graduate"
+          formmethod="POST"
+          class="btn btn-sm btn-outline-secondary"
+          onclick="return confirm('¿Marcar alumno como egresado?');"
+        >
+          Egresar
+        </button>
+      <% } %>
+    <% } %>
 
     <% if (user.role === "ADMIN") { %>
 <button

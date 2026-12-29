@@ -1,36 +1,92 @@
 <h3>Dashboard</h3>
 <form class="row g-2 mb-3" method="get" action="/">
-  <div class="col-12 col-md-3">
+  <div class="col-12 col-md-2">
     <label class="form-label">Año</label>
     <select class="form-select" name="year_id">
       <option value="">Todos</option>
       <% years.forEach(y => { %>
-        <option value="<%= y.id %>" <%= String(filters.year_id)===String(y.id) ? 'selected':'' %>><%= y.year %></option>
+        <option value="<%= y.id %>" <%= String(filters.year_id)===String(y.id) ? 'selected':'' %>><%= y.year %><%= y.active === false ? " (archivado)" : "" %></option>
       <% }) %>
     </select>
   </div>
-  <div class="col-12 col-md-3">
+  <div class="col-12 col-md-2">
     <label class="form-label">Periodo</label>
     <select class="form-select" name="period_id">
       <option value="">Todos</option>
       <% periods.forEach(p => { %>
-        <option value="<%= p.id %>" <%= String(filters.period_id)===String(p.id) ? 'selected':'' %>><%= p.name %></option>
+        <option value="<%= p.id %>" <%= String(filters.period_id)===String(p.id) ? 'selected':'' %>><%= p.name %><%= p.active === false ? " (archivado)" : "" %></option>
       <% }) %>
     </select>
   </div>
-  <div class="col-12 col-md-3">
+  <div class="col-12 col-md-2">
     <label class="form-label">Campus</label>
     <select class="form-select" name="campus_id">
       <option value="">Todos</option>
       <% campuses.forEach(c => { %>
-        <option value="<%= c.id %>" <%= String(filters.campus_id)===String(c.id) ? 'selected':'' %>><%= c.name %></option>
+        <option value="<%= c.id %>" <%= String(filters.campus_id)===String(c.id) ? 'selected':'' %>><%= c.name %><%= c.active === false ? " (inactivo)" : "" %></option>
       <% }) %>
     </select>
   </div>
-  <div class="col-12 col-md-3 d-flex align-items-end">
-    <button class="btn btn-secondary w-100">Filtrar</button>
+  <div class="col-12 col-md-3">
+    <label class="form-label">Estatus del alumno</label>
+    <select class="form-select" name="status">
+      <option value="" <%= !filters.status ? "selected" : "" %>>Automático</option>
+      <option value="ACTIVE" <%= filters.status === "ACTIVE" ? "selected" : "" %>>Activos</option>
+      <option value="GRADUATED" <%= filters.status === "GRADUATED" ? "selected" : "" %>>Egresados</option>
+      <option value="ALL" <%= filters.status === "ALL" ? "selected" : "" %>>Todos</option>
+    </select>
+  </div>
+  <div class="col-12 col-md-3 d-flex align-items-end gap-2">
+    <button class="btn btn-secondary flex-grow-1">Filtrar</button>
+    <a class="btn btn-outline-secondary" href="/">Limpiar</a>
   </div>
 </form>
+<%
+const statusLabel = dashboardStatus === "ACTIVE" ? "Activos" :
+  dashboardStatus === "GRADUATED" ? "Egresados" : "Todos los estatus";
+const historyUrl = (status, periodId = filters.period_id, yearId = filters.year_id) => {
+  const query = new URLSearchParams({ status });
+  if (filters.campus_id) query.set("campus_id", String(filters.campus_id));
+  if (periodId) query.set("period_id", String(periodId));
+  if (yearId) query.set("year_id", String(yearId));
+  return "/students?" + query.toString();
+};
+%>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+  <span class="badge bg-primary"><%= statusLabel %></span>
+  <span class="text-muted small">
+    <%= !filters.status ? (dashboardStatus === "ACTIVE"
+      ? "Vista vigente. Selecciona un año o periodo para incluir el historial."
+      : "Consulta histórica del periodo o año seleccionado.") : "Estatus seleccionado manualmente." %>
+  </span>
+</div>
+<div class="card dash-card mb-3">
+  <div class="card-body d-flex flex-wrap align-items-center gap-4">
+    <div class="me-auto">
+      <h5 class="mb-1">Historial académico</h5>
+      <small class="text-muted">Conteo actual por los filtros de campus, año y periodo, independientemente del estatus seleccionado.</small>
+    </div>
+    <div>
+      <div class="small text-muted">Activos</div>
+      <strong class="fs-4 text-primary"><%= Number(historyCounts.active || 0) %></strong>
+    </div>
+    <div>
+      <div class="small text-muted">Egresados</div>
+      <strong class="fs-4 text-success"><%= Number(historyCounts.graduated || 0) %></strong>
+    </div>
+    <% if (user.role === "ADMIN") { %>
+      <a class="btn btn-outline-primary" href="<%= historyUrl('GRADUATED') %>">Ver egresados</a>
+    <% } %>
+  </div>
+</div>
+<% if (dashboardStatus !== "ACTIVE") { %>
+  <p class="alert alert-info small py-2">
+    Los indicadores de alumnos y cobranza corresponden al estatus consultado; no activan cobranza ni representan necesariamente adeudos operativos vigentes.
+  </p>
+<% } %>
+<% if (user.role === "ADMIN") { %>
+  <p class="text-muted small mb-3">El resumen financiero y de boletos conserva el total por campus, año y periodo, sin excluir movimientos históricos por estatus académico.</p>
+<% } %>
 
 <%
 const registered = Number(metrics.total_students || 0);
@@ -112,7 +168,7 @@ const money = value =>
           <%= registered %>
         </div>
 
-        <small>Alumnos activos</small>
+        <small><%= statusLabel %></small>
 
       </div>
 
@@ -729,7 +785,7 @@ campusRows.sort((a, b) =>
     <h4>Resumen financiero</h4>
 
     <p class="text-muted small">
-      Movimientos del cuatrimestre seleccionado.
+      Movimientos de los periodos, años y campus seleccionados, incluyendo todos los estatus de alumno.
     </p>
 
     <div class="row g-3">
@@ -941,8 +997,7 @@ const ticketCards = [
     <h4>Control de boletos de graduación</h4>
 
     <p class="text-muted small">
-      Estadísticas de generación y acreditación
-      de boletos.
+      Estadísticas de generación y acreditación de boletos de todos los estatus de alumno, según el periodo, año y campus seleccionados.
     </p>
 
     <div class="row g-3">
@@ -1064,8 +1119,8 @@ const ticketCards = [
 
     <p class="text-muted small">
 
-      Comparación de alumnos activos por periodo,
-      respetando los filtros de año y campus.
+      Comparación de periodos históricos según los filtros de año, campus y estatus.
+      En Automático incluye activos y egresados; compara todos los cuatrimestres del año seleccionado.
 
     </p>
 
@@ -1079,6 +1134,8 @@ const ticketCards = [
             <th>Año</th>
             <th>Periodo</th>
             <th>Alumnos</th>
+            <th>Activos</th>
+            <th>Egresados</th>
             <th>En cobranza</th>
             <th>Liquidados</th>
             <th>Con adeudo</th>
@@ -1114,6 +1171,14 @@ const ticketCards = [
               </td>
 
               <td><%= p.total_students %></td>
+              <td><%= p.active_students %></td>
+              <td>
+                <% if (user.role === "ADMIN" && Number(p.graduated_students) > 0) { %>
+                  <a href="<%= historyUrl('GRADUATED', p.period_id, p.year_id) %>" class="fw-bold text-success"><%= p.graduated_students %></a>
+                <% } else { %>
+                  <%= p.graduated_students %>
+                <% } %>
+              </td>
 
               <td><%= p.billing_students %></td>
 
@@ -1161,7 +1226,7 @@ const ticketCards = [
 
             <tr>
 
-              <td colspan="7"
+              <td colspan="9"
                 class="text-center text-muted">
 
                 No hay registros para comparar.
