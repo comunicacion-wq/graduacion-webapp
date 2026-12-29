@@ -143,9 +143,17 @@
             required
           >
 
-          <div class="form-text">
-            Tarifa fijada por Administración General. No se puede modificar desde caja.
-          </div>
+          <div class="form-text">Precio automático según la tarifa vigente y el primer abono del alumno.</div>
+          <% if (canCancel) { /* canCancel solo es verdadero para ADMIN. */ %>
+            <input type="hidden" name="price_override" id="priceOverride" value="0">
+            <button type="button" class="btn btn-sm btn-outline-primary mt-2" id="editUnitPrice" aria-expanded="false" aria-controls="priceOverrideFields">Editar precio</button>
+            <div id="priceOverrideFields" class="mt-2" hidden>
+              <div class="small text-muted mb-2">Tarifa automática: $<%= Number(tariffQuote.rule.unit_price).toFixed(2) %> MXN. El ajuste aplica únicamente a esta venta.</div>
+              <label for="priceOverrideReason" class="form-label">Motivo del ajuste</label>
+              <textarea class="form-control" id="priceOverrideReason" name="price_override_reason" rows="2" maxlength="300" disabled></textarea>
+              <div class="form-text">El precio original, el precio aplicado y el motivo se conservarán en auditoría.</div>
+            </div>
+          <% } %>
 
         </div>
 
@@ -160,7 +168,7 @@
             class="form-control fw-bold"
             type="text"
             id="totalPreview"
-            value="$200.00"
+            value="$<%= Number(tariffQuote.rule.unit_price).toFixed(2) %>"
             readonly
           >
 
@@ -260,6 +268,12 @@
 
               <td>
                 $<%= Number(sale.unit_price || 0).toFixed(2) %>
+                <% if (canCancel && sale.itcc_price_override_by) { %>
+                  <div class="small mt-1"><span class="badge bg-warning text-dark">Ajuste administrativo</span></div>
+                  <div class="small text-muted">Automático: $<%= Number(sale.itcc_automatic_unit_price).toFixed(2) %></div>
+                  <div class="small">Motivo: <%= sale.itcc_price_override_reason %></div>
+                  <div class="small text-muted">Responsable: <%= sale.created_by_name || ("Usuario #" + sale.itcc_price_override_by) %></div>
+                <% } %>
               </td>
 
               <td>
@@ -389,6 +403,35 @@
     "input",
     updateTotal
   );
+  updateTotal();
+
+  const editButton = document.getElementById("editUnitPrice");
+  const mode = document.getElementById("priceOverride");
+  const fields = document.getElementById("priceOverrideFields");
+  const reason = document.getElementById("priceOverrideReason");
+  if (editButton && mode && fields && reason) {
+    const automaticPrice = unitPrice.defaultValue;
+    function setManual(enabled) {
+      mode.value = enabled ? "1" : "0";
+      unitPrice.readOnly = !enabled;
+      fields.hidden = !enabled;
+      reason.disabled = !enabled;
+      reason.required = enabled;
+      editButton.textContent = enabled ? "Volver a precio automático" : "Editar precio";
+      editButton.setAttribute("aria-expanded", String(enabled));
+      if (!enabled) {
+        unitPrice.value = automaticPrice;
+        reason.value = "";
+      }
+      updateTotal();
+    }
+    setManual(false);
+    editButton.addEventListener("click", () => {
+      const enabled = mode.value !== "1";
+      setManual(enabled);
+      if (enabled) { unitPrice.focus(); unitPrice.select(); }
+    });
+  }
   }
 
 </script>

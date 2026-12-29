@@ -411,6 +411,15 @@ export const registerExtraSale = safe(async(req,res)=>{
   requireStaffName(u);
   const studentId=id(req.params.id), quantity=id(req.body.quantity), tariffId=id(req.body.tariff_id);
   if(quantity>500)fail(400,"Cantidad demasiado grande.");
+  // El precio se calcula en el servidor para todos, incluido ADMIN.
+  // Una excepción requiere activación explícita, rol ADMIN y motivo.
+  const priceMode=req.body.price_override;
+  if(priceMode!==undefined&&priceMode!=="0"&&priceMode!=="1")fail(400,"Modalidad de precio no válida.");
+  const manualPrice=priceMode==="1";
+  if(manualPrice&&!admin(u))fail(403,"Solo Administración General puede modificar el precio.");
+  const requestedPrice=manualPrice?amount(req.body.unit_price):null;
+  const overrideReason=manualPrice?String(req.body.price_override_reason||"").trim():null;
+  if(manualPrice&&(!overrideReason||overrideReason.length>300))fail(400,"Escribe un motivo de ajuste de precio (máximo 300 caracteres).");
   const method=String(req.body.method||"");
   if(!methods.includes(method))fail(400,"Método de pago no válido.");
   const notes=String(req.body.notes||"").trim();if(notes.length>1000)fail(400,"Observaciones demasiado largas.");
@@ -420,6 +429,9 @@ export const registerExtraSale = safe(async(req,res)=>{
     const previous=(await c.query("SELECT * FROM itcc_cash_extra_movements WHERE request_key=$1",[key])).rows[0];
     if(previous){
       if(Number(previous.owner_user_id)!==Number(u.id)||Number(previous.student_id)!==studentId||Number(previous.quantity)!==quantity||previous.method!==method||!allowed(u,previous.campus_id))fail(409,"El formulario ya fue utilizado.");
+      const saved=(await c.query("SELECT itcc_tariff_id,itcc_price_override_reason,itcc_price_override_by FROM extra_ticket_sales WHERE id=$1",[previous.sale_id])).rows[0];
+      if(!saved||Number(saved.itcc_tariff_id)!==tariffId||Boolean(saved.itcc_price_override_by)!==manualPrice||
+        (manualPrice&&(Number(saved.itcc_price_override_by)!==Number(u.id)||cents(previous.unit_price)!==cents(requestedPrice)||saved.itcc_price_override_reason!==overrideReason)))fail(409,"El formulario ya fue utilizado con otras condiciones de precio.");
       return previous.sale_id;
     }
     const st=(await c.query("SELECT * FROM students WHERE id=$1 FOR UPDATE",[studentId])).rows[0];
@@ -432,10 +444,11 @@ export const registerExtraSale = safe(async(req,res)=>{
     await lockTariffs(c);
     const quote=await getTariffQuote(studentId,c.query.bind(c));
     if(!quote?.rule||Number(quote.rule.id)!==tariffId)fail(409,"La tarifa cambió o ya no está vigente. Abre nuevamente Boletos extra.");
-    const unitPrice=amount(quote.rule.unit_price);
+    const automaticPrice=amount(quote.rule.unit_price);
+    const unitPrice=manualPrice?requestedPrice:automaticPrice;
     if(cents(unitPrice)*quantity>999999999999)fail(400,"Importe demasiado grande.");
     const total=(cents(unitPrice)*quantity/100).toFixed(2);
-    const result=await c.query("INSERT INTO extra_ticket_sales(student_id,quantity,unit_price,total_amount,payment_status,notes,created_by,created_at,itcc_payment_method,itcc_request_key,itcc_tariff_id,itcc_tariff_label) VALUES($1,$2,$3,$4,'PAID',$5,$6,NOW(),$7,$8,$9,$10) RETURNING id",[studentId,quantity,unitPrice,total,notes||null,u.id,method,key,tariffId,quote.rule.label]);
+    const result=await c.query("INSERT INTO extra_ticket_sales(student_id,quantity,unit_price,total_amount,payment_status,notes,created_by,created_at,itcc_payment_method,itcc_request_key,itcc_tariff_id,itcc_tariff_label,itcc_automatic_unit_price,itcc_price_override_reason,itcc_price_override_by,itcc_price_override_at) VALUES($1,$2,$3,$4,'PAID',$5,$6,NOW(),$7,$8,$9,$10,$11,$12,$13,CASE WHEN $13::integer IS NOT NULL THEN NOW() ELSE NULL END) RETURNING id",[studentId,quantity,unitPrice,total,notes||null,u.id,method,key,tariffId,quote.rule.label,automaticPrice,overrideReason,manualPrice?u.id:null]);
     const saleId=result.rows[0].id;
     const start=(await c.query("SELECT COALESCE(MAX(CASE WHEN folio ~ '-[0-9]+$' THEN substring(folio from '-([0-9]+)$')::bigint ELSE 0 END),0) AS last_number FROM graduation_tickets WHERE student_id=$1",[studentId])).rows[0];
     let n=Number(start.last_number);
@@ -456,7 +469,7 @@ export const registerExtraSale = safe(async(req,res)=>{
     const bytes=await receiptBytes({...m,tracked:true,payment_status:"CONFIRMED"},null,verification);
     await archiveVerification(c.query.bind(c),verification,bytes);
     await c.query("INSERT INTO itcc_cash_extra_receipts(sale_id,pdf_bytes,sha256,receipt_format) VALUES($1,$2,$3,4)",[saleId,bytes,crypto.createHash("sha256").update(bytes).digest("hex")]);
-    await log(c,u,"CREATE_EXTRA_TICKET_SALE","student",studentId,{sale_id:saleId,quantity,unit_price:unitPrice,total_amount:total,method,notes,tariff_id:tariffId,tariff_label:quote.rule.label});
+    await log(c,u,"CREATE_EXTRA_TICKET_SALE","student",studentId,{sale_id:saleId,quantity,unit_price:unitPrice,total_amount:total,method,notes,tariff_id:tariffId,tariff_label:quote.rule.label,automatic_unit_price:automaticPrice,price_mode:manualPrice?"ADMIN_OVERRIDE":"AUTOMATIC",price_override_reason:overrideReason,price_override_by:manualPrice?u.id:null});
     return saleId;
   });
   res.redirect(303,"/finance/extra-receipts/"+sid);

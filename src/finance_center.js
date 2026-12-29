@@ -36,7 +36,11 @@ export async function prepareFinanceCenter(){
       CHECK((first_from IS NULL AND first_to IS NULL AND first_minimum IS NULL) OR
         (first_from IS NOT NULL AND first_to IS NOT NULL AND first_to>=first_from AND first_minimum>0))
     );
-    ALTER TABLE extra_ticket_sales ADD COLUMN IF NOT EXISTS itcc_tariff_id INTEGER, ADD COLUMN IF NOT EXISTS itcc_tariff_label TEXT;
+    ALTER TABLE extra_ticket_sales ADD COLUMN IF NOT EXISTS itcc_tariff_id INTEGER, ADD COLUMN IF NOT EXISTS itcc_tariff_label TEXT,
+      ADD COLUMN IF NOT EXISTS itcc_automatic_unit_price NUMERIC(14,2),
+      ADD COLUMN IF NOT EXISTS itcc_price_override_reason TEXT,
+      ADD COLUMN IF NOT EXISTS itcc_price_override_by INTEGER,
+      ADD COLUMN IF NOT EXISTS itcc_price_override_at TIMESTAMPTZ;
     CREATE TABLE IF NOT EXISTS itcc_finance_settings(
       id INTEGER PRIMARY KEY CHECK(id=1), cash_threshold NUMERIC(12,2) NOT NULL DEFAULT 0,
       days_pending INTEGER NOT NULL DEFAULT 1, expiry_days INTEGER NOT NULL DEFAULT 3
