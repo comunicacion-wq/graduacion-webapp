@@ -885,7 +885,7 @@ async function applyTestVoid(req,ids,signature){
     const inc=await c.query("UPDATE graduation_tickets SET status='CANCELLED',itcc_test_voided_at=clock_timestamp(),updated_at=NOW() WHERE id=ANY($1::int[]) AND status='AVAILABLE' AND ticket_type='INCLUDED' AND used_at IS NULL AND itcc_test_voided_at IS NULL RETURNING id",[s.includedTestTickets.map(t=>t.id)]);
     if(inc.rows.length!==s.includedTestTickets.length)fail(409,"Cambió un boleto incluido durante la limpieza.");
     for(const ticket of s.includedTestTickets)await log(c,u,"VOID_ITCC_TEST_INCLUDED_TICKET","GRADUATION_TICKET",ticket.id,{reason,student_id:ticket.student_id,folio:ticket.folio,previous_status:"AVAILABLE",new_status:"CANCELLED"});
-    const e=await c.query("UPDATE extra_ticket_sales SET payment_status='CANCELLED',notes=concat_ws(' | ',NULLIF(notes,''),$1) WHERE id=ANY($2::int[]) AND payment_status='PAID' RETURNING id",[reason,s.saleIds]);
+  const e=await c.query("UPDATE extra_ticket_sales SET payment_status='CANCELLED',notes=concat_ws(' | ',NULLIF(notes,''),$1::text) WHERE id=ANY($2::int[]) AND payment_status='PAID' RETURNING id",[reason,s.saleIds]);
     if(e.rows.length!==s.saleIds.length)fail(409,"Cambió una venta durante la limpieza.");
     for(const x of s.pays.filter(x=>s.payIds.includes(x.payment_id)))
       await log(c,u,"CANCEL_PAYMENT","PAYMENT",x.payment_id,{student_id:x.student_id,amount:x.amount,reason,test_box_id:x.box_id});
