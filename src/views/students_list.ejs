@@ -343,7 +343,7 @@
     </a>
 <% } %>
 
-    <% if (s.billing_active && user.role === "ADMIN") { %>
+    <% if (s.billing_active && (user.role === "ADMIN" || user.permissions?.download_payment_history === true)) { %>
       <a
         class="btn btn-sm btn-outline-dark"
         href="/students/<%= s.id %>/payment-history.pdf"
@@ -360,7 +360,7 @@
     ↩ Generar devolución
   </a>
 <% } %>
-<% if (user && user.role === "ADMIN" && s.billing_active) { %>
+<% if (s.billing_active && (user.role === "ADMIN" || (user.permissions?.create_payments === true && user.permissions?.create_extra_tickets === true))) { %>
   <a
     class="btn btn-sm btn-outline-success"
     href="/students/<%= s.id %>/extra-tickets"

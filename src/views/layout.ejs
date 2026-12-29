@@ -499,7 +499,7 @@ const navIcon = key =>
 const menu = [
   ["Dashboard","/","dashboard","dashboard",can("view_dashboard") && can("view_financial_indicators") && can("view_graduation_statistics")],
   ["Control escolar","/students","students","school",can("view_students") && can("view_payments")],
-  ["Finanzas","/finance/collect","payments","finance",can("view_finances") || can("view_payments") || can("create_payments")],
+  ["Finanzas","/finance/collect","payments","finance",can("view_finances") || can("view_payments") || can("create_payments") || can("view_payment_history") || can("download_payment_history")],
   [isAdmin ? "Cortes de caja" : "Mi caja","/cash","cash","finance",isAdmin || (user?.role === "CAJERO" && can("create_payments"))],
   ["Adeudos / Cobranza","/arrears","arrears","card",can("view_arrears")],
   ["Gastos","/expenses","expenses","chart",can("view_expenses")],
@@ -519,7 +519,7 @@ const menu = [
 
   <aside class="portal-sidebar sidebar">
 
-    <a class="portal-brand" href="/">
+    <a class="portal-brand" href="<%= menu.find(item => item[4])?.[1] || "/logout" %>">
 
       <%- navIcon("school") %>
 

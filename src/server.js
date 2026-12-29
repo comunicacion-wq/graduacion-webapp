@@ -511,6 +511,12 @@ req.session.user = {
 if (u.role === "CAJERO" && u.permissions?.create_payments === true) {
   return res.redirect("/cash/open");
 }
+// Un cajero de consulta no necesita permisos del Dashboard para entrar a Finanzas.
+if (u.role === "CAJERO" && !req.body.next &&
+    !["view_dashboard", "view_financial_indicators", "view_graduation_statistics"].every(key => hasPermission(u,key)) &&
+    ["view_finances", "view_payments", "view_payment_history", "download_payment_history"].some(key => hasPermission(u,key))) {
+  return res.redirect("/finance/collect");
+}
 return res.redirect(req.body.next || "/");
 });
 app.get("/logout", requireAuth, async (req,res) => {
@@ -3136,22 +3142,19 @@ app.get("/students/graduation-groups/pdf", requireAuth, requireRole("ADMIN"), as
 
   }
 });
+// Historial administrativo: autorización actualizada y campus del alumno.
 app.get(
   "/students/:id/payment-history.pdf",
   requireAuth,
-  requireRole("ADMIN"),
+  requireRole("ADMIN", "CAJERO"),
+  requirePermission("download_payment_history"),
+  requireStudentCampus,
   async (req, res) => {
-
     const studentId = Number(req.params.id);
-
-    if (!Number.isInteger(studentId) || studentId <= 0) {
+    if (!Number.isSafeInteger(studentId) || studentId <= 0 || studentId > 2147483647) {
       return res.status(400).send("Alumno inválido.");
     }
-
-    return res.redirect(
-      `/portal/payment-history.pdf?student_id=${studentId}`
-    );
-
+    return renderPaymentHistoryPDF(res, studentId);
   }
 );
 app.get("/students/graduation-groups", requireAuth, requireRole("ADMIN"), async (req,res) => {
@@ -3285,16 +3288,15 @@ render(req,res,"layout", {
 app.get("/students/:id",
   requireAuth,
   requireRole("ADMIN", "CAJERO"),
-  requirePermission("view_students"),
-  requirePermission("view_payments"),
   requirePermission("view_payment_history"),
+  requireStudentCampus,
   async (req,res) => {
   const studentId = Number(req.params.id);
   // Restrict cajero to campuses
   const info = await getStudentTotals(studentId);
   if (!info) return res.status(404).send("No encontrado");
   const { student, totals } = info;
-  if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).includes(student.campus_id)) {
+  if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).map(Number).includes(Number(student.campus_id))) {
     return res.status(403).send("No autorizado");
   }
   const pay = await q(
@@ -4675,7 +4677,9 @@ app.get("/finance/collect",
   if (
     !hasPermission(user, "view_finances") &&
     !hasPermission(user, "view_payments") &&
-    !hasPermission(user, "create_payments")
+    !hasPermission(user, "create_payments") &&
+    !hasPermission(user, "view_payment_history") &&
+    !hasPermission(user, "download_payment_history")
   ) {
     return res.status(403).send("No autorizado");
   }
@@ -4698,12 +4702,13 @@ if (qtext) {
       LEFT JOIN graduation_periods gp ON gp.id=s.period_id
       LEFT JOIN graduation_years gy ON gy.id=s.year_id
       WHERE (LOWER(s.full_name) LIKE $1 OR s.phone_e164 LIKE $2)
+        AND ($3::int[] IS NULL OR s.campus_id = ANY($3::int[]))
       ORDER BY s.full_name
       LIMIT 20
       `,
-      [`%${qtext.toLowerCase()}%`, `%${qtext}%`]
+      [`%${qtext.toLowerCase()}%`, `%${qtext}%`, user.role === "ADMIN" ? null : (user.campuses || []).map(Number)]
     );
-    results = r.rows.filter(r => req.session.user.role==="ADMIN" || (req.session.user.campuses||[]).includes(r.campus_id));
+    results = r.rows.filter(r => req.session.user.role==="ADMIN" || (req.session.user.campuses||[]).map(Number).includes(Number(r.campus_id)));
   }
 
   if (studentId) {
@@ -4711,7 +4716,7 @@ if (qtext) {
     if (!info) return res.status(404).send("No encontrado");
     student = info.student;
     totals = info.totals;
-    if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).includes(student.campus_id)) {
+    if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).map(Number).includes(Number(student.campus_id))) {
       return res.status(403).send("No autorizado");
     }
   }
@@ -4730,7 +4735,9 @@ if (qtext) {
   ),
   cashCsrf: cashCsrf(req),
   paymentRequestKey: crypto.randomUUID(),
-  canCreateExtra: hasPermission(req.session.user,"create_extra_tickets"),
+  canCreateExtra: hasPermission(user,"create_payments") && hasPermission(user,"create_extra_tickets"),
+  canViewHistory: hasPermission(user,"view_payment_history"),
+  canDownloadHistory: hasPermission(user,"download_payment_history"),
   openCashBox
 }, (err, html) => err ? reject(err) : resolve(html));
   });
@@ -13996,6 +14003,11 @@ if (!Number.isInteger(studentId) || studentId <= 0) {
     .send("El alumno seleccionado no es válido.");
 }
 
+  return renderPaymentHistoryPDF(res, studentId);
+});
+
+async function renderPaymentHistoryPDF(res, studentId) {
+  res.setHeader("Cache-Control", "private, no-store");
   const info = await getStudentTotals(studentId);
 
   if (!info) {
@@ -14658,23 +14670,7 @@ doc
     });
   }
   doc.end();
-});
-app.get(
-  "/students/:id/payment-history.pdf",
-  requireAuth,
-  requireRole("ADMIN"),
-  async (req, res) => {
-    const studentId = Number(req.params.id);
-
-    if (!Number.isInteger(studentId) || studentId <= 0) {
-      return res.status(400).send("Alumno inválido.");
-    }
-
-    return res.redirect(
-      `/portal/payment-history.pdf?student_id=${studentId}`
-    );
-  }
-);
+}
 app.get("/cobranza/preview",
   requireAuth,
   requireRole("ADMIN", "CAJERO"),

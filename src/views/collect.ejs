@@ -37,13 +37,23 @@
         <div class="col-12 col-md-3"><div class="text-muted small">Paquete</div><div class="fs-6"><%= student.package_name %></div></div>
       </div>
       <hr>
+      <div class="d-flex gap-2 flex-wrap mb-3">
+        <% if (canViewHistory) { %>
+          <a class="btn btn-outline-primary" href="/students/<%= student.id %>">Consultar historial de pagos</a>
+        <% } %>
+        <% if (canDownloadHistory && student.billing_active === true) { %>
+          <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="/students/<%= student.id %>/payment-history.pdf">Descargar historial PDF</a>
+        <% } %>
+        <% if (canCreateExtra && openCashBox && student.billing_active === true) { %>
+          <a class="btn btn-outline-success" href="/students/<%= student.id %>/extra-tickets">🎟️ Vender boletos extra</a>
+        <% } %>
+      </div>
 <% if (canCreatePayment && !openCashBox) { %>
     <div class="alert alert-warning">
       Abre tu caja para el campus de este alumno antes de registrar el pago.
       <a href="/cash/open?campus=<%= student.campus_id %>" class="btn btn-primary mt-2">Abrir caja</a>
     </div>
 <% } else if (canCreatePayment) { %>
-    <% if (canCreateExtra) { %><a class="btn btn-outline-primary mb-3" href="/students/<%= student.id %>/extra-tickets">🎟️ Vender boletos extra</a><% } %>
     <div class="alert alert-success mb-3">Caja activa CC-<%= String(openCashBox.id).padStart(8,"0") %></div>
 
 <form method="post" action="/finance/collect">
@@ -71,7 +81,7 @@
         </div>
         <div class="mt-3 d-flex gap-2">
           <button class="btn btn-primary">Guardar abono y generar comprobante</button>
-          <a class="btn btn-outline-secondary" href="/students/<%= student.id %>">Volver</a>
+          <a class="btn btn-outline-secondary" href="<%= canViewHistory ? '/students/' + student.id : '/finance/collect' %>">Volver</a>
         </div>
 </form>
 

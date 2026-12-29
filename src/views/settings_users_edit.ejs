@@ -164,9 +164,10 @@
         Las cuentas con rol ADMIN tienen acceso
         completo al sistema.
 
-        Los nuevos permisos se aplicaran
-        conforme se habiliten las validaciones
-        de cada modulo.
+        Al cajero solo se le permiten las acciones habilitadas y los campus asignados.
+        Ten en cuenta las dependencias indicadas junto a las casillas.
+        Para cobrar, debe tener una caja abierta en el campus correspondiente.
+        Las opciones exclusivas de administración no se habilitan marcando una casilla.
 
       </div>
 
@@ -256,7 +257,23 @@
                       <%= label %>
 
                     </label>
-
+                    <%
+                      const cashierPermissionNotes = {
+                        view_dashboard: "Requiere también indicadores financieros y estadísticas de graduación.",
+                        view_students: "El listado de Control escolar requiere también Consultar pagos.",
+                        view_finances: "Habilita Finanzas para consultar alumnos y saldos. No permite registrar pagos.",
+                        view_payments: "Habilita consulta de Finanzas. Junto con Consultar alumnos permite Control escolar.",
+                        create_payments: "Permite registrar abonos con caja abierta; no autoriza cancelaciones.",
+                        view_payment_history: "Habilita el historial en Finanzas y el botón Ver del alumno. No requiere Control escolar.",
+                        download_payment_history: "Habilita el PDF de historial en Finanzas. No autoriza registrar pagos ni ver el historial web.",
+                        download_receipts: "Autoriza consultar comprobantes de pago de los campus asignados.",
+                        create_extra_tickets: "Requiere Registrar pagos y caja abierta en el campus del alumno. No autoriza cancelar ventas.",
+                        cancel_extra_tickets: "Cancelación de ventas: reservada a administración."
+                      };
+                    %>
+                    <% if (cashierPermissionNotes[key]) { %>
+                      <div class="form-text"><%= cashierPermissionNotes[key] %></div>
+                    <% } %>
                   </div>
 
                 </div>

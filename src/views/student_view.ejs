@@ -4,7 +4,13 @@
     <div class="text-muted"><%= student.phone_e164 %></div>
     <div class="text-muted small"><%= student.campus_name %> | <%= student.shift_name %> | <%= student.period_name %> / <%= student.grad_year %></div>
   </div>
-  <div class="d-flex gap-2">
+  <div class="d-flex gap-2 flex-wrap">
+    <% if (student.billing_active === true && (user.role === "ADMIN" || user.permissions?.download_payment_history === true)) { %>
+      <a class="btn btn-outline-dark" target="_blank" rel="noopener" href="/students/<%= student.id %>/payment-history.pdf">Descargar historial PDF</a>
+    <% } %>
+    <% if (student.billing_active === true && (user.role === "ADMIN" || (user.permissions?.create_payments === true && user.permissions?.create_extra_tickets === true))) { %>
+      <a class="btn btn-outline-success" href="/students/<%= student.id %>/extra-tickets">🎟️ Boletos extra</a>
+    <% } %>
 <% if (
   user.role === "ADMIN" ||
   user.permissions?.create_payments === true
