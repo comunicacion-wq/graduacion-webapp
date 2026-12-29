@@ -16,6 +16,7 @@
 
 <form method="POST"
   action="/settings/users/<%= userEdit.id %>/edit">
+  <input type="hidden" name="staff_csrf" value="<%= staffCsrf %>">
 
   <!-- INFORMACION GENERAL -->
 
@@ -28,6 +29,20 @@
 
       <div class="row g-3">
 
+        <% if (userEdit.role !== "STUDENT") { %>
+        <div class="col-md-3">
+          <label class="form-label">Título profesional (opcional)</label>
+          <select name="staff_title" class="form-select">
+            <% staffTitles.forEach(t => { %><option value="<%= t %>" <%= (userEdit.staff_title || "") === t ? "selected" : "" %>><%= t || "Sin título" %></option><% }); %>
+          </select>
+        </div>
+        <div class="col-md-9">
+          <label class="form-label">Nombre completo del responsable</label>
+          <input name="staff_full_name" class="form-control" maxlength="120" value="<%= userEdit.staff_full_name || '' %>" placeholder="Nombres y apellidos" required>
+          <div class="form-text">Esta identidad se registra en los nuevos comprobantes. Solo Administración puede modificarla.</div>
+          <% if (userEdit.must_change_password) { %><div class="text-warning small">Cambio de contraseña pendiente.</div><% } %>
+        </div>
+        <% } %>
         <div class="col-md-6">
           <label class="form-label">Usuario</label>
 
@@ -41,14 +56,15 @@
         <div class="col-md-6">
 
           <label class="form-label">
-            Nueva contraseña
+            Restablecer contraseña temporal
           </label>
 
           <input type="password"
             name="password"
             class="form-control"
             autocomplete="new-password"
-            placeholder="Dejar vacio para conservarla">
+            placeholder="Dejar vacío para conservarla">
+          <div class="form-text">Si la cambias, el personal deberá elegir una nueva al ingresar y sus sesiones anteriores dejarán de ser válidas. Mínimo 12 caracteres para personal.</div>
 
         </div>
 

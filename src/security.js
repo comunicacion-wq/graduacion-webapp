@@ -18,7 +18,7 @@ export async function requireAuth(req, res, next) {
   try {
 
     const result = await q(`
-      SELECT id, username, role, permissions
+      SELECT id, username, role, permissions, staff_full_name, staff_title, must_change_password, auth_version
       FROM users
       WHERE id = $1
         AND active = true
@@ -28,7 +28,8 @@ export async function requireAuth(req, res, next) {
 
     if (
       !user ||
-      user.role !== req.session.user.role
+      user.role !== req.session.user.role ||
+      Number(user.auth_version) !== Number(req.session.user.auth_version || 0)
     ) {
 
       req.session.user = null;
@@ -49,12 +50,26 @@ export async function requireAuth(req, res, next) {
       username: user.username,
       role: user.role,
       permissions: user.permissions || {},
+      staff_full_name: user.staff_full_name,
+      staff_title: user.staff_title,
+      must_change_password: user.must_change_password === true,
+      auth_version: Number(user.auth_version),
       campuses: campusResult.rows.map(
         row => Number(row.campus_id)
       )
     };
 
     res.locals.user = req.session.user;
+
+    // El cambio de contraseña y la salida no necesitan caja abierta.
+    const accountRoute = req.path.replace(/\/+$/, "") || "/";
+    const passwordRoute = accountRoute === "/account/password" && ["GET","HEAD","POST"].includes(req.method);
+    const logoutRoute = accountRoute === "/logout" && ["GET","HEAD"].includes(req.method);
+    if (passwordRoute || logoutRoute) return next();
+    if (user.must_change_password === true && ["ADMIN","CAJERO","PROVEEDOR"].includes(user.role)) {
+      if (["GET","HEAD"].includes(req.method)) return res.redirect("/account/password");
+      return res.status(409).send("Cambia tu contraseña temporal antes de operar.");
+    }
 
     // Una cuenta de cobranza necesita una caja abierta expresamente.
     // Excepciones: abrir caja, consultar sus cortes/comprobantes y cerrar sesión.

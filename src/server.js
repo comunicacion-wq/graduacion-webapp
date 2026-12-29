@@ -40,6 +40,7 @@ import {
 import { sendWhatsApp } from "./whatsapp.js";
 import { getStudentTotals } from "./totals.js";
 import { generateLiquidationPDF } from "./pdf.js";
+import { STAFF_TITLES, isStaffRole, staffProfile, staffIdentity, validNewPassword, staffFormToken, checkStaffForm, prepareStaffAccounts, registerStaffAccounts, registerHistoryIssue } from "./staff_accounts.js";
 
 dotenv.config();
 // ===============================
@@ -478,16 +479,18 @@ async function audit(req, action, entity, entity_id, details) {
 app.get("/login", (req,res) => {
   res.render("login", {
     error: null,
+    changed: req.query.changed === "1",
     next: req.query.next || ""
   });
 });
 app.post("/login", async (req,res) => {
   const { username, password } = req.body;
+  if (typeof username !== "string" || typeof password !== "string" || Buffer.byteLength(password,"utf8") > 72) return res.render("login",{error:"Usuario o contraseña inválidos",next:"",changed:false});
   const r = await q(`SELECT * FROM users WHERE username=$1 AND active=true`, [username]);
   const u = r.rows[0];
-  if (!u) return res.render("login", { error: "Usuario o contraseña inválidos" });
+  if (!u) return res.render("login", { error: "Usuario o contraseña inválidos",next:"",changed:false });
   const ok = await bcrypt.compare(password, u.password_hash);
-  if (!ok) return res.render("login", { error: "Usuario o contraseña inválidos" });
+  if (!ok) return res.render("login", { error: "Usuario o contraseña inválidos",next:"",changed:false });
 
   // campuses assigned for cajeros
   let campuses = [];
@@ -496,14 +499,20 @@ app.post("/login", async (req,res) => {
     campuses = c.rows.map(x => x.campus_id);
   }
 
+await new Promise((resolve,reject)=>req.session.regenerate(err=>err?reject(err):resolve()));
 req.session.user = {
   id: u.id,
   username: u.username,
   role: u.role,
   campuses,
-  permissions: u.permissions || {}
+  permissions: u.permissions || {},
+  staff_full_name: u.staff_full_name,
+  staff_title: u.staff_title,
+  auth_version: Number(u.auth_version || 0),
+  must_change_password: u.must_change_password === true
 };
   await audit(req, "LOGIN", "USER", u.id, {});
+  if (isStaffRole(u.role) && u.must_change_password === true) return res.redirect("/account/password");
   if (u.role === "PROVEEDOR") {
   return res.redirect("/provider/verify");
 }
@@ -517,8 +526,10 @@ if (u.role === "CAJERO" && !req.body.next &&
     ["view_finances", "view_payments", "view_payment_history", "download_payment_history"].some(key => hasPermission(u,key))) {
   return res.redirect("/finance/collect");
 }
-return res.redirect(req.body.next || "/");
+const nextPath = typeof req.body.next === "string" && /^\/(?![\/\\])/.test(req.body.next) && !/[\r\n\\]/.test(req.body.next) ? req.body.next : "/";
+return res.redirect(nextPath);
 });
+registerStaffAccounts(app);
 app.get("/logout", requireAuth, async (req,res) => {
   await audit(req, "LOGOUT", "USER", req.session.user.id, {});
   req.session.destroy(() => res.redirect("/login"));
@@ -3154,7 +3165,7 @@ app.get(
     if (!Number.isSafeInteger(studentId) || studentId <= 0 || studentId > 2147483647) {
       return res.status(400).send("Alumno inválido.");
     }
-    return renderPaymentHistoryPDF(res, studentId);
+    return renderPaymentHistoryPDF(req,res,studentId,staffIdentity(req.session.user));
   }
 );
 app.get("/students/graduation-groups", requireAuth, requireRole("ADMIN"), async (req,res) => {
@@ -7557,6 +7568,7 @@ async function getFilteredSettingsUsers(dbQuery, input) {
       (
         POSITION(LOWER(?) IN LOWER(
           COALESCE(u.username, '') || ' ' ||
+          COALESCE(u.staff_full_name, '') || ' ' ||
           COALESCE(s.full_name, '') || ' ' ||
           u.id::text
         )) > 0
@@ -7625,6 +7637,9 @@ async function getFilteredSettingsUsers(dbQuery, input) {
       u.role,
       u.active,
       u.created_at,
+      u.staff_full_name,
+      u.staff_title,
+      u.must_change_password,
       s.id AS student_id,
       s.full_name AS student_name,
       gp.name AS period_name,
@@ -7723,7 +7738,9 @@ app.get("/settings/users",
           filters: data.filters,
           periods: periods.rows,
           years: years.rows,
-          deleteToken
+          deleteToken,
+          staffCsrf: staffFormToken(req),
+          staffTitles: STAFF_TITLES
 
         }, (err, html) => {
 
@@ -7958,35 +7975,36 @@ app.post("/settings/users/delete-selected",
 
   }
 );
-app.post("/settings/users/new", requireAuth, requireRole("ADMIN"), async (req,res) => {
-  const { username, password, role } = req.body;
-
-  if (!username || !username.trim() || !password || !password.trim() || !role || !role.trim()) {
-    flash(req,"danger","Debes llenar usuario, contraseña y rol.");
-    return res.redirect("/settings/users");
-  }
-
-  const hash = await bcrypt.hash(password.trim(), 10);
-
-  await q(
-    `INSERT INTO users(username, password_hash, role, active)
-     VALUES ($1, $2, $3, true)
-     ON CONFLICT (username) DO NOTHING`,
-    [username.trim(), hash, role.trim()]
-  );
-
-  await audit(req, "CREATE_USER", "USER", null, { username: username.trim(), role: role.trim() });
-  flash(req,"success","Usuario agregado correctamente.");
-  res.redirect("/settings/users");
+app.post("/settings/users/new", requireAuth, requireRole("ADMIN"), checkStaffForm, async (req,res) => {
+  try {
+    const { username, password, role } = req.body;
+    if (typeof username !== "string" || !username.trim() || username.trim().length>100 || !["ADMIN","CAJERO","STUDENT","PROVEEDOR"].includes(role) || (isStaffRole(role)?!validNewPassword(password):typeof password!=="string"||!password.trim()||Buffer.byteLength(password,"utf8")>72)) {
+      flash(req,"danger","Verifica el usuario, rol y contraseña temporal (personal: mínimo 12 caracteres).");
+      return res.redirect("/settings/users");
+    }
+    const profile=staffProfile(req.body,role);
+    if(!profile){flash(req,"danger","Captura el nombre completo y un título válido del responsable.");return res.redirect("/settings/users");}
+    const hash = await bcrypt.hash(password,12);
+    const result=await q(
+      `INSERT INTO users(username,password_hash,role,active,staff_full_name,staff_title,must_change_password)
+       VALUES($1,$2,$3,true,$4,$5,$6) ON CONFLICT(username) DO NOTHING RETURNING id`,
+      [username.trim(),hash,role,profile.name,profile.title,isStaffRole(role)]
+    );
+    if(!result.rows.length){flash(req,"danger","Ese usuario ya existe.");return res.redirect("/settings/users");}
+    await audit(req,"CREATE_USER","USER",result.rows[0].id,{username:username.trim(),role,staff_full_name:profile.name,staff_title:profile.title,temporary_password:isStaffRole(role)});
+    flash(req,"success","Usuario agregado. Asigna campus y permisos; el personal deberá cambiar su contraseña temporal.");
+    res.redirect("/settings/users");
+  } catch(err){console.error("Error registrando usuario:",err.message);flash(req,"danger","No fue posible agregar el usuario.");res.redirect("/settings/users");}
 });
 
-app.post("/settings/users/:id/toggle", requireAuth, requireRole("ADMIN"), async (req,res) => {
+app.post("/settings/users/:id/toggle", requireAuth, requireRole("ADMIN"), checkStaffForm, async (req,res) => {
   const id = Number(req.params.id);
+  if(id===Number(req.session.user.id)) return res.status(403).send("No puedes desactivar tu propia cuenta.");
 
   await q(
     `UPDATE users
-     SET active = NOT active
-     WHERE id = $1`,
+     SET active = NOT active, auth_version=auth_version+1
+     WHERE id = $1 AND role<>'ADMIN'`,
     [id]
   );
 
@@ -7998,7 +8016,7 @@ app.get("/settings/users/:id/edit", requireAuth, requireRole("ADMIN"), async (re
   const id = Number(req.params.id);
 
   const r = await q(
-    `SELECT id, username, role, active, permissions
+    `SELECT id, username, role, active, permissions, staff_full_name, staff_title, must_change_password
      FROM users
      WHERE id = $1`,
     [id]
@@ -8023,107 +8041,62 @@ res.render("settings_users_edit", {
   userEdit,
   campuses: campusResult.rows,
   assignedCampusIds,
-  permissionGroups: PERMISSION_GROUPS
+  permissionGroups: PERMISSION_GROUPS,
+  staffCsrf: staffFormToken(req),
+  staffTitles: STAFF_TITLES
 }, (err, html) => err ? reject(err) : resolve(html));
   });
 
   render(req,res,"layout", { title:"Editar usuario", active:"settings", body });
 });
 
-app.post("/settings/users/:id/edit", requireAuth, requireRole("ADMIN"), async (req,res) => {
-  const id = Number(req.params.id);
-
-  const {
-  username,
-  password,
-  role,
-  active,
-  campus_ids,
-  view_students,
-  create_students,
-  view_arrears,
-  create_payments,
-  send_collection,
-  cancel_payments,
-  view_reports,
-  view_expenses,
-  manage_users,
-  view_settings,
-  view_audit
-} = req.body;
-
-  if (!username || !username.trim() || !role || !role.trim()) {
-    flash(req, "danger", "Usuario y rol son obligatorios.");
-    return res.redirect(`/settings/users/${id}/edit`);
+app.post("/settings/users/:id/edit", requireAuth, requireRole("ADMIN"), checkStaffForm, async (req,res) => {
+  const id=Number(req.params.id);
+  const {username,password,role,active,campus_ids}=req.body;
+  const back=`/settings/users/${id}/edit`;
+  if(!Number.isSafeInteger(id)||id<=0||typeof username!=="string"||!username.trim()||username.trim().length>100||!["ADMIN","CAJERO","STUDENT","PROVEEDOR"].includes(role)||!["true","false"].includes(active)) {
+    flash(req,"danger","Verifica la información del usuario.");return res.redirect(back);
   }
-
-const permissions = parsePermissions(req.body);
-
-  const selectedCampusIds = Array.isArray(campus_ids)
-    ? campus_ids.map(x => Number(x))
-    : campus_ids
-      ? [Number(campus_ids)]
-      : [];
-
-  if (password && password.trim()) {
-    const hash = await bcrypt.hash(password.trim(), 10);
-
-    await q(
-      `UPDATE users
-       SET username = $1,
-           password_hash = $2,
-           role = $3,
-           active = $4,
-           permissions = $5
-       WHERE id = $6`,
-      [
-        username.trim(),
-        hash,
-        role.trim(),
-        active === "true",
-        permissions,
-        id
-      ]
-    );
-  } else {
-    await q(
-      `UPDATE users
-       SET username = $1,
-           role = $2,
-           active = $3,
-           permissions = $4
-       WHERE id = $5`,
-      [
-        username.trim(),
-        role.trim(),
-        active === "true",
-        permissions,
-        id
-      ]
-    );
+  if(id===Number(req.session.user.id)&&(role!=="ADMIN"||active!=="true")){
+    flash(req,"danger","No puedes desactivar ni cambiar el rol de tu propia cuenta administrativa.");return res.redirect(back);
   }
-
-  await q(`DELETE FROM user_campuses WHERE user_id = $1`, [id]);
-
-  for (const campusId of selectedCampusIds) {
-    await q(
-      `INSERT INTO user_campuses(user_id, campus_id)
-       VALUES ($1, $2)`,
-      [id, campusId]
-    );
+  const profile=staffProfile(req.body,role);
+  if(!profile){flash(req,"danger","Captura el nombre completo y un título válido del responsable.");return res.redirect(back);}
+  const reset=typeof password==="string" && password.length>0;
+  if(reset&&(isStaffRole(role)?!validNewPassword(password):!password.trim()||Buffer.byteLength(password,"utf8")>72)){
+    flash(req,"danger","La contraseña temporal del personal debe tener al menos 12 caracteres y máximo 72 bytes.");return res.redirect(back);
   }
-
-  await audit(req, "UPDATE_USER", "USER", id, {
-    username: username.trim(),
-    role: role.trim(),
-    active: active === "true",
-    permissions,
-    campus_ids: selectedCampusIds
-  });
-
-  flash(req, "success", "Usuario actualizado correctamente.");
-  res.redirect("/settings/users");
-  });
+  const permissions=parsePermissions(req.body);
+  const selectedCampusIds=[...new Set((Array.isArray(campus_ids)?campus_ids:campus_ids?[campus_ids]:[]).map(Number))];
+  if(selectedCampusIds.some(n=>!Number.isSafeInteger(n)||n<=0||n>2147483647)){flash(req,"danger","Campus inválido.");return res.redirect(back);}
+  const c=await pool.connect();
+  try{
+    const hash=reset?await bcrypt.hash(password,12):null;
+    await c.query("BEGIN");
+    const old=(await c.query("SELECT id,role,username,staff_full_name,staff_title FROM users WHERE id=$1 FOR UPDATE",[id])).rows[0];
+    if(!old){await c.query("ROLLBACK");flash(req,"danger","Usuario no encontrado.");return res.redirect("/settings/users");}
+    if(old.role!==role && (old.role==="STUDENT"||role==="STUDENT")) {
+      await c.query("ROLLBACK");flash(req,"danger","No conviertas cuentas de estudiantes en cuentas de personal; crea una cuenta independiente.");return res.redirect(back);
+    }
+    await c.query(`UPDATE users SET username=$1,role=$2,active=$3,permissions=$4,staff_full_name=$5,staff_title=$6,
+       password_hash=COALESCE($7,password_hash),
+       must_change_password=CASE WHEN $8 THEN $9 WHEN role<>$2 AND $9 THEN TRUE ELSE must_change_password END,
+       auth_version=auth_version+CASE WHEN $8 OR role<>$2 OR username<>$1 THEN 1 ELSE 0 END WHERE id=$10`,
+       [username.trim(),role,active==="true",permissions,profile.name,profile.title,hash,reset,isStaffRole(role),id]);
+    await c.query("DELETE FROM user_campuses WHERE user_id=$1",[id]);
+    for(const cid of selectedCampusIds) await c.query("INSERT INTO user_campuses(user_id,campus_id) VALUES($1,$2)",[id,cid]);
+    await c.query("INSERT INTO audit_log(actor_user_id,action,entity,entity_id,details) VALUES($1,'UPDATE_USER','USER',$2,$3)",[req.session.user.id,id,{
+      username:username.trim(),role,active:active==="true",permissions,campus_ids:selectedCampusIds,
+      previous_identity:{username:old.username,staff_full_name:old.staff_full_name,staff_title:old.staff_title},
+      staff_full_name:profile.name,staff_title:profile.title,temporary_password_reset:reset
+    }]);
+    await c.query("COMMIT");
+    if(reset && id===Number(req.session.user.id)){return req.session.destroy(()=>res.redirect("/login"));}
+    flash(req,"success",reset&&isStaffRole(role)?"Usuario actualizado. Deberá cambiar su nueva contraseña temporal al entrar.":"Usuario actualizado correctamente.");
+    return res.redirect("/settings/users");
+  }catch(err){await c.query("ROLLBACK").catch(()=>{});console.error("Error actualizando usuario:",err.message);flash(req,"danger","No fue posible guardar los cambios. Verifica que el usuario no esté repetido.");return res.redirect(back);}
+  finally{c.release();}
+});
 
 // Reports placeholder
 app.get("/reports", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_reports"), async (req,res) => {
@@ -10142,45 +10115,9 @@ app.get("/setup-provider-role",
     }
   }
 );
-app.get(
-  "/setup-create-provider",
-  requireAuth,
-  requireRole("ADMIN"),
-  async (req, res) => {
-    try {
-      const username = "fotoestudio";
-      const password = "Foto2026";
-
-      const hash = await bcrypt.hash(password, 10);
-
-      const existing = await q(
-        "SELECT id FROM users WHERE username=$1",
-        [username]
-      );
-
-      if (existing.rows.length === 0) {
-        await q(
-          `
-          INSERT INTO users
-          (username,password_hash,role)
-          VALUES ($1,$2,'PROVEEDOR')
-          `,
-          [username, hash]
-        );
-      }
-
-      res.send(`
-        <h2>Usuario creado correctamente</h2>
-        <p><b>Usuario:</b> fotoestudio</p>
-        <p><b>Contraseña:</b> Foto2026</p>
-      `);
-
-    } catch(err) {
-      console.error(err);
-      res.status(500).send(err.message);
-    }
-  }
-);
+app.get("/setup-create-provider", requireAuth, requireRole("ADMIN"), (req,res) => {
+  res.status(410).send("Crea cuentas de proveedores desde Ajustes > Usuarios, con contraseña temporal individual.");
+});
 app.get("/expenses/contacts/new", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("view_providers"), requirePermission("create_providers"), async (req, res) => {
   const body = `
     <div class="d-flex justify-content-between align-items-center mb-3">
@@ -10616,8 +10553,8 @@ async function requireStudentPortal(req, res, next) {
 }
 function requireStudentPortalOrAdmin(req, res, next) {
 
-  if (req.session.user?.role === "ADMIN") {
-    return next();
+  if (req.session.user?.role === "ADMIN" && Number(req.query.student_id)>0) {
+    return requireAuth(req,res,next);
   }
 
   return requireStudentPortal(req, res, next);
@@ -14003,46 +13940,35 @@ if (!Number.isInteger(studentId) || studentId <= 0) {
     .send("El alumno seleccionado no es válido.");
 }
 
-  return renderPaymentHistoryPDF(res, studentId);
+  const actor = isAdmin && Number.isInteger(requestedStudentId) && requestedStudentId>0
+    ? staffIdentity(req.session.user)
+    : {id:null,username:null,name:"Portal estudiantil (emisión automática)",department:"Sistema de Graduación ITCC"};
+  return renderPaymentHistoryPDF(req,res,studentId,actor);
 });
 
-async function renderPaymentHistoryPDF(res, studentId) {
+async function renderPaymentHistoryPDF(req,res,studentId,actor) {
+  try {
   res.setHeader("Cache-Control", "private, no-store");
-  const info = await getStudentTotals(studentId);
-
-  if (!info) {
-    return res.status(404).send("Alumno no encontrado");
-  }
-
-  const student = info.student;
-  const totals = info.totals;
-
-  // El historial solo puede generarse si la cobranza está activa
-  if (student.billing_active !== true) {
-    return res
-      .status(403)
-      .send("El historial de pagos no está disponible porque la cobranza no está activa.");
-  }
-
-  const pay = await q(
-    `
-    SELECT
-      id,
-      amount,
-      method,
-      status,
-      note,
-      created_at
-    FROM payments
-    WHERE student_id = $1
-      AND status = 'CONFIRMED'
-    ORDER BY created_at ASC
-    `,
-    [studentId]
-  );
-
-  const payments = pay.rows;
-
+  if (!actor.name) return res.status(409).send("Solicita a Administración General que registre tu nombre completo en Ajustes > Usuarios antes de emitir el historial.");
+  const code="HE-"+crypto.randomBytes(10).toString("hex").toUpperCase();
+  const generatedAt=new Date();
+  const client=await pool.connect();
+  let info, pay;
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await client.query("SET LOCAL statement_timeout='30s'");
+    const query=(statement,params)=>client.query(statement,params);
+    info=await getStudentTotals(studentId,query);
+    if(info)pay=await query(`SELECT id,amount,method,status,note,created_at FROM payments WHERE student_id=$1 AND status='CONFIRMED' ORDER BY created_at ASC,id ASC`,[studentId]);
+    await client.query("COMMIT");
+  } catch(err){await client.query("ROLLBACK").catch(()=>{});throw err;}
+  finally{client.release();}
+  if (!info) return res.status(404).send("Alumno no encontrado");
+  const {student,totals}=info;
+  if(actor.id && req.session.user?.role === "CAJERO" && !(req.session.user.campuses||[]).map(Number).includes(Number(student.campus_id))) return res.status(403).send("Campus no autorizado.");
+  if(student.billing_active !== true) return res.status(403).send("El historial de pagos no está disponible porque la cobranza no está activa.");
+  const payments=pay.rows;
+  
 const folio = student.payment_history_folio;
 
 if (!folio) {
@@ -14060,14 +13986,9 @@ const doc = new PDFDocument({
 
 });
 
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="historial-pagos-${folio}.pdf"`
-  );
-
-  doc.pipe(res);
-
+  const chunks=[];
+  const pdfResult=new Promise((resolve,reject)=>{doc.on("data",chunk=>chunks.push(chunk));doc.once("end",()=>resolve(Buffer.concat(chunks)));doc.once("error",reject);});
+  pdfResult.catch(()=>{});
   const PURPLE = "#4400B2";
   const DARK_PURPLE = "#2A006F";
   const YELLOW = "#FFC400";
@@ -14142,7 +14063,7 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
     .font("Helvetica")
     .fontSize(9)
     .fillColor("#222222")
-    .text(dayjs().format("DD [de] MMMM [de] YYYY"), 395, 72);
+    .text(new Intl.DateTimeFormat("es-MX",{dateStyle:"long",timeZone:"America/Matamoros"}).format(generatedAt),395,72,{width:190});
 
   doc
     .font("Helvetica-Bold")
@@ -14152,7 +14073,7 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
   doc
     .font("Helvetica")
     .fillColor("#222222")
-    .text(dayjs().format("DD/MM/YYYY HH:mm"), 395, 104);
+    .text(new Intl.DateTimeFormat("es-MX",{dateStyle:"short",timeStyle:"medium",timeZone:"America/Matamoros"}).format(generatedAt),395,104,{width:190});
 
   // Título
   doc
@@ -14352,7 +14273,8 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
 
   tableY += 22;
 
-  const maxPaymentsFirstPage = 6;
+  // Reserva espacio para la identidad y el código; los demás pagos van a continuación.
+  const maxPaymentsFirstPage = 2;
   const visiblePayments = payments.slice(0, maxPaymentsFirstPage);
 
   if (visiblePayments.length === 0) {
@@ -14469,63 +14391,14 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
       }
     );
 
-  // Firma
-  const signatureY = tableY + 46;
-
-  doc
-    .moveTo(170, signatureY)
-    .lineTo(350, signatureY)
-    .lineWidth(0.8)
-    .strokeColor(PURPLE)
-    .stroke();
-
-  doc
-    .font("Helvetica-Bold")
-    .fontSize(7.5)
-    .fillColor(PURPLE)
-    .text("FIRMA", 170, signatureY + 7, {
-      width: 180,
-      align: "center"
-    });
-
-  doc.text("LIC. ANDRÉS SILVA FERNÁNDEZ", 150, signatureY + 19, {
-    width: 220,
-    align: "center"
-  });
-
-  doc.text("COORDINACIÓN DE GRADUACIONES", 150, signatureY + 30, {
-    width: 220,
-    align: "center"
-  });
-
-  doc.text("UNIVERSIDAD ITCC", 150, signatureY + 41, {
-    width: 220,
-    align: "center"
-  });
-
-  // Sello provisional
-  doc
-    .circle(455, signatureY + 29, 39)
-    .lineWidth(1.5)
-    .strokeColor(PURPLE)
-    .stroke();
-
-  doc
-    .font("Helvetica-Bold")
-    .fontSize(17)
-    .fillColor(PURPLE)
-    .text("ITCC", 419, signatureY + 19, {
-      width: 72,
-      align: "center"
-    });
-
-  doc
-    .fontSize(5.5)
-    .text("Universidad y Preparatoria", 415, signatureY + 39, {
-      width: 80,
-      align: "center"
-    });
-
+  // Identidad real de quien emite, no firma facsimilar de un tercero.
+  const signatureY = tableY + 31;
+  doc.font("Helvetica-Bold").fontSize(8.5).fillColor(PURPLE)
+    .text("EMITIDO POR: "+actor.name,40,signatureY,{width:532,align:"center",height:22,ellipsis:true});
+  doc.font("Helvetica").fontSize(7.5).fillColor("#222222")
+    .text(actor.department+" | "+(student.campus_name||"Campus ITCC"),40,signatureY+22,{width:532,align:"center",height:12,ellipsis:true});
+  doc.font("Helvetica-Bold").fontSize(8).fillColor(PURPLE)
+    .text("Código de emisión: "+code,40,signatureY+35,{width:532,align:"center"});
 // Pie de página dentro del área imprimible
 doc
   .rect(0, 730, 612, 32)
@@ -14588,7 +14461,8 @@ doc
             align: "center"
           });
 
-        let extraY = 90;
+        doc.font("Helvetica").fontSize(8).fillColor(PURPLE).text(folio+" | Código: "+code,36,75,{width:540,align:"center"});
+        let extraY = 100;
 
         doc
           .rect(36, extraY, 540, 22)
@@ -14665,11 +14539,24 @@ doc
           extraY += 22;
         });
 
+        doc.font("Helvetica-Bold").fontSize(8).fillColor(PURPLE)
+          .text(actor.name+" | "+actor.department,36,686,{width:540,align:"center",height:24,ellipsis:true})
+          .text("Código de emisión: "+code,36,718,{width:540,align:"center"});
         pageRows = [];
       }
     });
   }
   doc.end();
+  const bytes=await pdfResult;
+  await registerHistoryIssue({code,folio,student,totals,actor,generatedAt},bytes);
+  res.setHeader("Content-Type","application/pdf");
+  res.setHeader("X-Content-Type-Options","nosniff");
+  res.setHeader("Content-Disposition",`attachment; filename="historial-pagos-${folio}-${code}.pdf"`);
+  return res.send(bytes);
+  } catch(err) {
+    console.error("Error emitiendo historial de pagos:",err.message);
+    if(!res.headersSent) return res.status(500).send("No fue posible emitir y registrar el historial. Intenta nuevamente.");
+  }
 }
 app.get("/cobranza/preview",
   requireAuth,
@@ -14892,6 +14779,7 @@ app.get("/provider/verify",
             </button>
 
           </form>
+          <p style="text-align:center"><a href="/account/password">Cambiar contraseña</a> · <a href="/logout">Cerrar sesión</a></p>
 
         </div>
 
@@ -15271,6 +15159,9 @@ try {
 // INICIAR SERVIDOR
 // ==========================================
 
+// Identidad y contraseñas deben quedar disponibles antes de aceptar solicitudes.
+await prepareStaffAccounts();
+console.log("ITCC identidad institucional y trazabilidad preparadas.");
 try {
   await prepareCashControl();
 } catch (err) {

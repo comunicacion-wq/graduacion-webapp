@@ -1,7 +1,7 @@
 import { q } from "./db.js";
 
-export async function getStudentTotals(studentId) {
-  const s = await q(
+export async function getStudentTotals(studentId, query = q) {
+  const s = await query(
     `SELECT s.*,
       c.name as campus_name,
       sh.name as shift_name,
@@ -22,7 +22,7 @@ COALESCE(s.contracted_package_price, p.cost) as package_cost
   );
   if (!s.rows[0]) return null;
 
-  const paid = await q(
+  const paid = await query(
     `SELECT COALESCE(SUM(amount),0) as total_paid
      FROM payments
      WHERE student_id = $1 AND status='CONFIRMED'`,
