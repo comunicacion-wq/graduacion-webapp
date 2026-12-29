@@ -525,7 +525,7 @@ app.get("/logout", requireAuth, async (req,res) => {
 // Exportación de los mismos indicadores consultados por el Dashboard.
 async function writeDashboardExcel(req, res, data) {
   const { campuses, years, periods, filters, dashboardStatus, currentTerm,
-    historyCounts, metrics, campusMetrics, financial, ticketMetrics, periodMetrics } = data;
+    historyCounts, metrics, campusMetrics, financial, ticketMetrics, periodMetrics, studentDetail } = data;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Graduación ITCC";
   workbook.created = new Date();
@@ -573,11 +573,18 @@ async function writeDashboardExcel(req, res, data) {
     ["Comparativa por cuatrimestre", "Compara todos los periodos del año y campus seleccionados. En Automático incluye activos y egresados."],
     ["Finanzas y boletos", "Mismo alcance del Dashboard: campus, periodo y año; incluye todos los estatus. Gastos y saldo operativo solo disponibles para todos los campus."],
     ["Moneda", "MXN"],
-    ["Alcance", "Indicadores agregados del Dashboard, no un listado de movimientos individuales ni un corte de caja."]
+    ["Alcance", "Indicadores del Dashboard. La hoja Detalle de alumnos, cuando está autorizada, muestra los importes por alumno; no es un corte de caja."],
+    ...(studentDetail !== null ? [
+      ["Detalle de alumnos", "Una fila por alumno del filtro de año, periodo, campus y estatus. Solo abonos CONFIRMED de paquetes; no incluye boletos extra ni pagos cancelados."],
+      ["Saldo pendiente", "Solo para alumnos en cobranza efectiva. El saldo en blanco significa que no aplica para la cobranza del Dashboard. Los abonos confirmados fuera de cobranza se muestran como historial; para conciliar el resumen, filtra En cobranza = Sí."],
+      ["Devoluciones", "Un alumno con devolución queda fuera de cobranza efectiva. Total abonado muestra los pagos que siguen confirmados; no resta devoluciones y no equivale al ingreso neto."]
+    ] : [])
   ];
   const querySheet = table("Consulta", ["Filtro / referencia", "Valor"], queryRows, [48, 90]);
   querySheet.getColumn(2).alignment = { vertical: "middle", wrapText: true };
-  querySheet.getRows(2, queryRows.length).forEach(row => { row.height = 34; });
+  querySheet.getRows(2, queryRows.length).forEach((row, i) => {
+    row.height = Math.max(34, Math.ceil(String(queryRows[i][1]).length / 75) * 16);
+  });
   const summaryRows = [
     ["Historial académico", "Alumnos activos", number(historyCounts.active), "Alumnos"],
     ["Historial académico", "Alumnos egresados", number(historyCounts.graduated), "Alumnos"],
@@ -629,6 +636,42 @@ async function writeDashboardExcel(req, res, data) {
     ]), [34, 14, 14, 16, 16, 14, 16, 14, 16, 19, 19, 19, 19, 19],
     { 2: integer, 3: percent, 4: integer, 5: percent, 6: integer, 7: percent, 8: integer,
       9: percent, 10: currency, 11: currency, 12: currency, 13: currency, 14: percent });
+
+  // Los datos nominativos solo existen si se autorizaron en el servidor.
+  if (studentDetail !== null) {
+    if (!Array.isArray(studentDetail)) throw new Error("Detalle de alumnos no disponible.");
+    const detail = table("Detalle de alumnos",
+      ["Alumno", "Campus", "Paquete", "Total a pagar", "Total abonado",
+        "Saldo pendiente", "Estado de pago", "Tiene adeudo", "En cobranza",
+        "Pago confirmado", "Número de pagos", "Costo del paquete", "Descuento",
+        "Estatus académico", "Turno", "Periodo", "Año", "ID alumno"],
+      studentDetail.map(student => {
+        const inBilling = student.in_billing === true;
+        const confirmedCount = number(student.payment_count);
+        const paid = number(student.total_paid);
+        const refunded = student.graduation_status === "REFUNDED";
+        const state = refunded ? "Con devolución" : !inBilling ? "Fuera de cobranza" :
+          student.settled === true ? "Liquidado" : paid > 0 ? "Abono parcial" : "Sin pago";
+        const academic = { ACTIVE: "Activo", GRADUATED: "Egresado" }[student.student_status]
+          || String(student.student_status || "Activo");
+        return [
+          String(student.full_name || ""), String(student.campus_name || "Sin campus asignado"),
+          String(student.package_name || "Sin paquete"),
+          student.package_cost == null ? null : number(student.total_due),
+          paid, inBilling ? number(student.balance) : null, state,
+          inBilling ? (student.settled === true ? "No" : "Sí") : "No aplica",
+          inBilling ? "Sí" : "No", confirmedCount > 0 ? "Sí" : "No", confirmedCount,
+          student.package_cost == null ? null : number(student.package_cost),
+          student.package_cost == null ? null : number(student.discount_amount),
+          academic, String(student.shift_name || ""), String(student.period_name || ""),
+          student.grad_year == null ? null : number(student.grad_year), number(student.id)
+        ];
+      }),
+      [42, 30, 24, 19, 19, 19, 24, 17, 17, 20, 17, 19, 17, 21, 14, 25, 12, 14],
+      { 4: currency, 5: currency, 6: currency, 11: integer, 12: currency, 13: currency, 17: "0", 18: "0" });
+    // Congela encabezados y las dos primeras columnas para consultar grupos grandes.
+    detail.views = [{ state: "frozen", xSplit: 2, ySplit: 1 }];
+  }
 
   if (financial) {
     const financialRows = [
@@ -718,6 +761,9 @@ app.get(["/", "/dashboard.xlsx"], requireAuth,
       if (exportExcel && !canExportDashboard) {
         return res.status(403).send("No tienes autorización para descargar este reporte.");
       }
+      const includeStudentDetail = exportExcel && canExportDashboard &&
+        hasPermission(user, "view_students") &&
+        (hasPermission(user, "view_payments") || hasPermission(user, "view_payment_history"));
       const cats = await academicHistoryCatalogs(user);
       const currentTerm = resolveDashboardTerm(cats);
       // Una visita sin filtros académicos abre el cuatrimestre vigente.
@@ -797,6 +843,19 @@ const result = await q(`
       ) AS total_due,
 
       COALESCE(pay.total_paid, 0) AS total_paid
+      ${includeStudentDetail ? `,
+        s.full_name,
+        sh.name AS shift_name,
+        gp.name AS period_name,
+        gy.year AS grad_year,
+        p.name AS package_name,
+        COALESCE(s.graduation_status, 'ACTIVE') AS graduation_status,
+        CASE WHEN p.id IS NOT NULL OR s.contracted_package_price IS NOT NULL
+          THEN COALESCE(s.contracted_package_price, p.cost, 0)
+          ELSE NULL END AS package_cost,
+        COALESCE(s.discount_amount, 0) AS discount_amount,
+        COALESCE(pay.payment_count, 0)::int AS payment_count
+      ` : ""}
 
     FROM students s
 
@@ -805,12 +864,18 @@ const result = await q(`
 
     LEFT JOIN packages p
       ON p.id = s.package_id
+    ${includeStudentDetail ? `
+      LEFT JOIN shifts sh ON sh.id = s.shift_id
+      LEFT JOIN graduation_periods gp ON gp.id = s.period_id
+      LEFT JOIN graduation_years gy ON gy.id = s.year_id
+    ` : ""}
 
     LEFT JOIN (
 
       SELECT
         student_id,
         SUM(amount) AS total_paid
+        ${includeStudentDetail ? ", COUNT(*)::int AS payment_count" : ""}
 
       FROM payments
 
@@ -880,6 +945,18 @@ const result = await q(`
         WHERE in_billing
       ), 0
     ) AS total_balance
+    ${includeStudentDetail ? `,
+      CASE WHEN GROUPING(campus_id) = 1 THEN (
+        SELECT COALESCE(jsonb_agg(
+          to_jsonb(d) || jsonb_build_object(
+            'balance', CASE WHEN d.in_billing THEN GREATEST(0, d.total_due - d.total_paid) ELSE NULL END,
+            'settled', d.in_billing AND d.total_paid >= d.total_due
+          )
+          ORDER BY d.campus_name, d.full_name, d.id
+        ), '[]'::jsonb)
+        FROM student_data d
+      ) ELSE NULL END AS student_detail
+    ` : ""}
 
   FROM student_data
 
@@ -1171,7 +1248,8 @@ const periodMetrics = periodResult.rows;
         campusMetrics,
         financial,
         ticketMetrics,
-        periodMetrics
+        periodMetrics,
+        studentDetail: includeStudentDetail ? metrics.student_detail : null
       };
       if (exportExcel) return await writeDashboardExcel(req, res, dashboardData);
 
