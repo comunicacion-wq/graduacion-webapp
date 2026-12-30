@@ -45,6 +45,42 @@ import { STAFF_TITLES, isStaffRole, staffProfile, staffIdentity, validNewPasswor
 
 dotenv.config();
 // ===============================
+// CONFIGURACIÓN DE CORREOS RESEND
+// ===============================
+
+const RESEND_API_KEY = process.env.RESEND_API_KEY;
+const RESEND_FROM = "Sistema de Graduación ITCC <notificaciones@avisos.portalitcc.com>";
+
+async function sendEmail({ to, subject, html }) {
+  if (!RESEND_API_KEY) {
+    throw new Error("Resend no configurado");
+  }
+
+  const response = await fetch(
+    "https://api.resend.com/emails",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from: RESEND_FROM,
+        to: Array.isArray(to) ? to : [to],
+        subject,
+        html
+      })
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Error Resend: ${response.status}`);
+  }
+
+  return await response.json();
+}
+
+// ===============================
 // CONFIGURACIÓN DEL SISTEMA
 // ===============================
 
