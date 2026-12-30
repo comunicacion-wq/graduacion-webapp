@@ -81,24 +81,6 @@ async function sendEmail({ to, subject, html }) {
 }
 
 // ===============================
-// PRUEBA DE CORREO RESEND
-// ===============================
-
-if (process.env.RESEND_TEST_EMAIL) {
-  sendEmail({
-    to: process.env.RESEND_TEST_EMAIL,
-    subject: "Prueba de notificaciones ITCC",
-    html: "<h2>Sistema de Graduación ITCC</h2><p>Correo de prueba de la integración con Resend.</p>"
-  })
-    .then(() => {
-      console.log("RESEND: Correo de prueba aceptado");
-    })
-    .catch((error) => {
-      console.error("RESEND: Error de envio", error.message);
-    });
-}
-
-// ===============================
 // CONFIGURACIÓN DEL SISTEMA
 // ===============================
 
