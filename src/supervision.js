@@ -113,7 +113,7 @@ export async function prepareSupervision(){
     CREATE TRIGGER itcc_capture_supervision_audit AFTER INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION itcc_supervision_capture();
   `);
 }
-const readyEmail=()=>Boolean(process.env.ITCC_RESEND_API_KEY&&process.env.ITCC_MAIL_FROM);
+const readyEmail=()=>Boolean(process.env.RESEND_API_KEY);
 const readyWA=()=>Boolean(/^AC[0-9a-f]{32}$/i.test(process.env.ITCC_TWILIO_ACCOUNT_SID||"")&&process.env.ITCC_TWILIO_AUTH_TOKEN&&validPhone(process.env.ITCC_WHATSAPP_FROM)&&/^HX[0-9a-f]{32}$/i.test(process.env.ITCC_WHATSAPP_PAYMENT_TEMPLATE||"")&&/^HX[0-9a-f]{32}$/i.test(process.env.ITCC_WHATSAPP_EXTRA_TEMPLATE||""));
 const clean=v=>String(v??"—").replace(/[\r\n\t]+/g," ").trim().slice(0,180)||"—";
 export function emailBody(p){
@@ -130,7 +130,7 @@ export function waVariables(p){
 export async function deliver(row,fetcher=fetch,env=process.env){
  const p=row.payload,signal=AbortSignal.timeout(12000);let response;
  if(row.channel==="EMAIL"){
-   response=await fetcher("https://api.resend.com/emails",{method:"POST",signal,headers:{Authorization:"Bearer "+env.ITCC_RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"itcc-aviso-"+row.id},body:JSON.stringify({from:env.ITCC_MAIL_FROM,to:[row.recipient],subject:"ITCC | "+(labels[p.action]||"Prueba de notificación")+(p.folio?" | "+p.folio:""),text:emailBody(p)})});
+   response=await fetcher("https://api.resend.com/emails",{method:"POST",signal,headers:{Authorization:"Bearer "+env.RESEND_API_KEY,"Content-Type":"application/json","Idempotency-Key":"itcc-aviso-"+row.id},body:JSON.stringify({from:"Sistema de Graduación ITCC <notificaciones@avisos.portalitcc.com>",to:[row.recipient],subject:"ITCC | "+(labels[p.action]||"Prueba de notificación")+(p.folio?" | "+p.folio:""),text:emailBody(p)})});
  }else{
    const body=new URLSearchParams({From:"whatsapp:"+env.ITCC_WHATSAPP_FROM,To:"whatsapp:"+row.recipient,ContentSid:p.action==="CREATE_PAYMENT"?env.ITCC_WHATSAPP_PAYMENT_TEMPLATE:env.ITCC_WHATSAPP_EXTRA_TEMPLATE,ContentVariables:JSON.stringify(waVariables(p))});
    response=await fetcher("https://api.twilio.com/2010-04-01/Accounts/"+env.ITCC_TWILIO_ACCOUNT_SID+"/Messages.json",{method:"POST",signal,headers:{Authorization:"Basic "+Buffer.from(env.ITCC_TWILIO_ACCOUNT_SID+":"+env.ITCC_TWILIO_AUTH_TOKEN).toString("base64"),"Content-Type":"application/x-www-form-urlencoded"},body:body.toString()});
