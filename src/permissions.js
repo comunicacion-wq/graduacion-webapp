@@ -18,9 +18,9 @@ export const PERMISSION_GROUPS = [
     permissions: {
       view_students: "Consultar alumnos",
       create_students: "Registrar alumnos",
-      edit_students: "Editar alumnos existentes (solo Administración)",
+      edit_students: "Editar alumnos existentes",
       import_students: "Importar alumnos desde Excel",
-      assign_packages: "Asignar paquete inicial (cambiar: solo Administración)",
+      assign_packages: "Asignar paquete inicial y subir de paquete (bajar: solo Administración)",
       activate_billing: "Activar cobranza (desactivar: solo Administración)",
       deactivate_students: "Dar de baja alumnos (solo Administración)",
       manage_refunds: "Gestionar devoluciones (solo Administración)"

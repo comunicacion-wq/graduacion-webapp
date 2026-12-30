@@ -40,6 +40,7 @@ import {
 } from "./permissions.js";
 import { sendWhatsApp } from "./whatsapp.js";
 import { getStudentTotals } from "./totals.js";
+import { registerStudentEdit } from "./student_edit.js";
 import { generateLiquidationPDF } from "./pdf.js";
 import { STAFF_TITLES, isStaffRole, staffProfile, staffIdentity, validNewPassword, staffFormToken, checkStaffForm, prepareStaffAccounts, registerStaffAccounts, registerHistoryIssue } from "./staff_accounts.js";
 
@@ -3878,102 +3879,7 @@ app.post("/students/activate-billing-with-payments", requireAuth, requireRole("A
     );
   }
 });
-app.get("/students/:id/edit",
-  requireAuth,
-  requireRole("ADMIN"),
-  requirePermission("edit_students"),
-  async (req,res) => {
-  const studentId = Number(req.params.id);
-  const cats = await catalogs();
-  if (req.session.user.role !== "ADMIN") cats.campuses = cats.campuses.filter(c => (req.session.user.campuses || []).map(Number).includes(Number(c.id)));
-  const s = await q(`SELECT * FROM students WHERE id=$1`, [studentId]);
-  const student = s.rows[0];
-  if (!student) return res.status(404).send("No encontrado");
-  if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).includes(student.campus_id)) {
-    return res.status(403).send("No autorizado");
-  }
-  const body = await new Promise((resolve, reject) => {
-    res.render("student_form", { mode:"edit", action:`/students/${studentId}/edit`, student, canSetDiscount:true, ...cats }, (err, html) => err ? reject(err) : resolve(html));
-  });
-  render(req,res,"layout", { title:"Editar alumno", active:"students", body });
-});
-
-app.post("/students/:id/edit",
-  requireAuth,
-  requireRole("ADMIN"),
-  requirePermission("edit_students"),
-  async (req,res) => {
-  const studentId = Number(req.params.id);
-  const b = req.body;
-  const resend = req.body.resend_credentials;
-  const existing = await q(`SELECT * FROM students WHERE id=$1`, [studentId]);
-
-  if (!existing.rows[0]) {
-    flash(req, "danger", "Alumno no encontrado.");
-    return res.redirect("/students");
-  }
-
-  if (req.session.user.role === "CAJERO" && !(req.session.user.campuses||[]).includes(existing.rows[0].campus_id)) {
-    return res.status(403).send("No autorizado");
-  }
-
-  if (req.session.user.role !== "ADMIN") {
-    if (!(req.session.user.campuses || []).map(Number).includes(Number(b.campus_id))) return res.status(403).send("Campus no autorizado");
-    const old = existing.rows[0];
-    if ((Number(b.package_id) !== Number(old.package_id) || Number(b.discount_amount || 0) !== Number(old.discount_amount || 0) || String(b.discount_reason || "") !== String(old.discount_reason || "")) && !hasPermission(req.session.user,"assign_packages")) return res.status(403).send("No autorizado para modificar paquete o descuento");
-  }
-  await q(
-    `UPDATE students
-     SET full_name=$1,
-         phone_e164=$2,
-         campus_id=$3,
-         shift_id=$4,
-         period_id=$5,
-         year_id=$6,
-         career_id=$7,
-         grade=$8,
-         "group"=$9,
-         package_id=$10,
-         discount_amount=$11,
-         discount_reason=$12
-     WHERE id=$13`,
-    [
-      b.full_name,
-      b.phone_e164,
-      Number(b.campus_id),
-      Number(b.shift_id),
-      Number(b.period_id),
-      Number(b.year_id),
-      b.career_id ? Number(b.career_id) : null,
-      b.grade || "",
-      b.group || "",
-      Number(b.package_id),
-      Number(b.discount_amount || 0),
-      b.discount_reason || "",
-      studentId
-    ]
-  );
-
-  await audit(req, "UPDATE_STUDENT", "STUDENT", studentId, {
-    before: existing.rows[0],
-    after: b
-  });
-
-if (resend) {
-  const result = await createStudentAccountAndSend(req, studentId);
-
-  flash(req, "success", "Alumno actualizado y tarjeta reenviada.");
-
-  if (result?.whatsappLink) {
-    return res.redirect(result.whatsappLink);
-  }
-
-  return res.redirect(`/students/${studentId}`);
-}
-
-flash(req, "success", "Alumno actualizado.");
-res.redirect(`/students/${studentId}`);
-});
+registerStudentEdit(app,render,flash,catalogs,createStudentAccountAndSend);
 app.post("/students/:id/graduate", requireAuth, requireRole("ADMIN"), async (req, res) => {
   const studentId = Number(req.params.id);
 

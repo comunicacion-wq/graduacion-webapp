@@ -1,0 +1,72 @@
+<h3>Editar alumno</h3>
+<p class="text-muted">Los abonos, ventas de boletos y registros de caja se conservan.</p>
+<form method="post" action="<%= action %>" class="row g-3">
+  <input type="hidden" name="student_edit_csrf" value="<%= csrf %>">
+  <input type="hidden" name="original_package_id" value="<%= student.package_id ?? '' %>">
+  <div class="col-12 col-md-6">
+    <label class="form-label" for="full_name">Nombre completo</label>
+    <input class="form-control" id="full_name" name="full_name" maxlength="250" required value="<%= student.full_name || '' %>">
+  </div>
+  <div class="col-12 col-md-6">
+    <label class="form-label" for="phone_e164">Teléfono (WhatsApp, E.164)</label>
+    <input class="form-control" id="phone_e164" name="phone_e164" maxlength="40" placeholder="Opcional: +52..." value="<%= student.phone_e164 || '' %>">
+    <% if (isAdmin) { %>
+      <div class="form-check mt-2">
+        <input class="form-check-input" type="checkbox" name="resend_credentials" id="resend_credentials" value="1">
+        <label class="form-check-label" for="resend_credentials">Reenviar tarjeta de acceso por WhatsApp</label>
+      </div>
+    <% } %>
+  </div>
+  <% const choices=[["campus_id","Campus",campuses,!isAdmin],["shift_id","Turno",shifts,false],["period_id","Periodo",periods,!isAdmin],["year_id","Año",years,!isAdmin],["career_id","Carrera",careers,false]]; %>
+  <% choices.forEach(([field,label,options,locked])=>{ %>
+    <div class="col-12 col-md-3">
+      <label class="form-label" for="<%= field %>"><%= label %></label>
+      <select class="form-select" id="<%= field %>" name="<%= field %>" <%= locked?'disabled':'' %> <%= field==='career_id'?'':'required' %>>
+        <% if(field==='career_id'){ %><option value="">(Sin carrera)</option><% } %>
+        <% options.forEach(o=>{ %>
+          <option value="<%= o.id %>" <%= String(student[field])===String(o.id)?'selected':'' %>><%= field==='year_id'?o.year:o.name %></option>
+        <% }); %>
+      </select>
+      <% if(locked){ %><div class="form-text">Solo Administración General</div><% } %>
+    </div>
+  <% }); %>
+  <div class="col-6 col-md-2">
+    <label class="form-label" for="grade">Grado</label>
+    <input class="form-control" id="grade" name="grade" maxlength="80" value="<%= student.grade || '' %>">
+  </div>
+  <div class="col-6 col-md-2">
+    <label class="form-label" for="group">Grupo</label>
+    <input class="form-control" id="group" name="group" maxlength="80" value="<%= student.group || '' %>">
+  </div>
+  <div class="col-12">
+    <hr>
+    <h5>Paquete de graduación</h5>
+    <p class="mb-2">Paquete actual: <strong><%= currentPackage?.name || 'Sin paquete' %><% if(currentPackage){ %> · $<%= Number(student.contracted_package_price ?? currentPackage.cost).toFixed(2) %><% } %></strong></p>
+    <label class="form-label" for="package_id">Paquete seleccionado</label>
+    <select class="form-select" id="package_id" name="package_id" <%= canChangePackage?'':'disabled' %>>
+      <% if(student.package_id==null){ %><option value="" selected>Sin paquete</option><% } %>
+      <% packages.forEach(p=>{ const selected=String(student.package_id)===String(p.id); %>
+        <option value="<%= p.id %>" <%= selected?'selected':'' %>><%= p.name %> - $<%= Number(selected?(student.contracted_package_price??p.cost):p.cost).toFixed(2) %><%= selected?' (actual)':'' %></option>
+      <% }); %>
+    </select>
+    <% if(!isAdmin){ %>
+      <div class="form-text"><%= !canChangePackage?'No tienes permiso para cambiar el paquete.':packages.some(p=>String(p.id)!==String(student.package_id))?'Solo puedes seleccionar un paquete superior. El saldo se recalcula sin perder tus abonos.':'No hay un paquete superior disponible. Para bajar o corregir un paquete, solicita autorización a Administración General.' %></div>
+    <% } %>
+  </div>
+  <% if(isAdmin){ %>
+    <div class="col-12 col-md-3">
+      <label class="form-label" for="discount_amount">Descuento ($)</label>
+      <input class="form-control" id="discount_amount" name="discount_amount" value="<%= student.discount_amount ?? 0 %>">
+    </div>
+    <div class="col-12 col-md-9">
+      <label class="form-label" for="discount_reason">Motivo del descuento</label>
+      <input class="form-control" id="discount_reason" name="discount_reason" maxlength="500" value="<%= student.discount_reason || '' %>">
+    </div>
+  <% } else if(Number(student.discount_amount||0)>0){ %>
+    <div class="col-12 form-text">Descuento autorizado previamente: $<%= Number(student.discount_amount).toFixed(2) %>. No se modifica.</div>
+  <% } %>
+  <div class="col-12 d-flex gap-2">
+    <button type="submit" class="btn btn-primary">Guardar cambios</button>
+    <a class="btn btn-outline-secondary" href="/students">Cancelar</a>
+  </div>
+</form>

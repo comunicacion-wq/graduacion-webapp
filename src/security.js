@@ -49,7 +49,7 @@ export async function requireAuth(req, res, next) {
       id: user.id,
       username: user.username,
       role: user.role,
-      permissions: user.role==="CAJERO"?{...user.permissions,edit_students:false,cancel_payments:false,cancel_extra_tickets:false,deactivate_students:false}:user.permissions || {},
+      permissions: user.role==="CAJERO"?{...user.permissions,cancel_payments:false,cancel_extra_tickets:false,deactivate_students:false}:user.permissions || {},
       staff_full_name: user.staff_full_name,
       staff_title: user.staff_title,
       must_change_password: user.must_change_password === true,
@@ -144,7 +144,7 @@ export function hasPermission(user, permission) {
   if (!user) return false;
 
   if (user.role === "ADMIN") return true;
-  if(user.role==="CAJERO"&&["edit_students","cancel_payments","cancel_extra_tickets","deactivate_students"].includes(permission))return false;
+  if(user.role==="CAJERO"&&["cancel_payments","cancel_extra_tickets","deactivate_students"].includes(permission))return false;
 
   return user.permissions?.[permission] === true;
 

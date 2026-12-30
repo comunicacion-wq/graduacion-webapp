@@ -12,7 +12,7 @@ const validEmail=v=>typeof v==="string"&&v.length<=254&&/^[^\s@,;<>]+@[^\s@,;<>]
 const validPhone=v=>/^\+[1-9][0-9]{9,14}$/.test(String(v||""));
 const validID=v=>/^\d{1,10}$/.test(String(v||""))&&+v>0&&+v<=2147483647;
 const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
-const labels={CREATE_PAYMENT:"Abono",CREATE_EXTRA_TICKET_SALE:"Venta de boletos extra",CANCEL_PAYMENT:"Cancelación de abono",APPROVE_CANCEL_PAYMENT:"Cancelación autorizada",CANCEL_EXTRA_TICKET_SALE:"Cancelación de boletos extra",CREATE_REFUND:"Devolución",OPEN_ITCC_CASH:"Apertura de caja",CLOSE_ITCC_CASH:"Cierre de caja",RECEIVE_ITCC_CASH:"Recepción de corte",CREATE_TARIFF:"Alta de tarifa",EDIT_TARIFF:"Edición de tarifa",DISABLE_TARIFF:"Desactivación de tarifa",UPDATE_PACKAGE_PRICE:"Cambio de precio de paquete",UPDATE_STUDENT:"Cambio de paquete/descuento",CREATE_REQUEST:"Solicitud administrativa",APPROVE_REQUEST:"Solicitud aprobada",REJECT_REQUEST:"Solicitud rechazada",VOID_ITCC_TEST_CUT:"Anulación de corte de prueba"};
+const labels={CREATE_PAYMENT:"Abono",CREATE_EXTRA_TICKET_SALE:"Venta de boletos extra",CANCEL_PAYMENT:"Cancelación de abono",APPROVE_CANCEL_PAYMENT:"Cancelación autorizada",CANCEL_EXTRA_TICKET_SALE:"Cancelación de boletos extra",CREATE_REFUND:"Devolución",OPEN_ITCC_CASH:"Apertura de caja",CLOSE_ITCC_CASH:"Cierre de caja",RECEIVE_ITCC_CASH:"Recepción de corte",CREATE_TARIFF:"Alta de tarifa",EDIT_TARIFF:"Edición de tarifa",DISABLE_TARIFF:"Desactivación de tarifa",UPDATE_PACKAGE_PRICE:"Cambio de precio de paquete",UPDATE_STUDENT:"Edición de alumno / paquete",CREATE_REQUEST:"Solicitud administrativa",APPROVE_REQUEST:"Solicitud aprobada",REJECT_REQUEST:"Solicitud rechazada",VOID_ITCC_TEST_CUT:"Anulación de corte de prueba"};
 const err=(status,message)=>Object.assign(new Error(message),{status,publicMessage:message});
 const safe=fn=>async(req,res)=>{try{res.set("Cache-Control","private, no-store");if(req.session.user?.role!=="ADMIN")throw err(403,"No autorizado.");await fn(req,res);}catch(e){console.error("ITCC supervisión",e.code||e.status||"error");if(!res.headersSent)res.status(e.status||500).send(esc(e.publicMessage||"No se pudo completar la consulta."));}};
 const csrf=req=>'<input type="hidden" name="csrf" value="'+esc(req.session.supervisionCsrf ||= crypto.randomBytes(32).toString("hex"))+'">';
@@ -65,8 +65,7 @@ export async function prepareSupervision(){
         SELECT to_jsonb(x) INTO b FROM itcc_cash_boxes x WHERE x.id=oid;
       ELSIF NEW.action IN ('CREATE_REFUND','UPDATE_STUDENT') THEN
         sid:=NEW.entity_id;
-        IF NEW.action='UPDATE_STUDENT' AND COALESCE(d->'before'->>'package_id','')=COALESCE(d->'after'->>'package_id','')
-          AND COALESCE(NULLIF(d->'before'->>'discount_amount','')::numeric,0)=COALESCE(NULLIF(d->'after'->>'discount_amount','')::numeric,0) THEN RETURN NEW; END IF;
+        -- v3.5: registrar también ediciones generales del alumno.
       ELSIF NEW.action IN ('CREATE_TARIFF','EDIT_TARIFF','DISABLE_TARIFF') THEN
         SELECT to_jsonb(x) INTO t FROM itcc_extra_tariffs x WHERE x.id=NEW.entity_id;
       END IF;
@@ -81,10 +80,14 @@ export async function prepareSupervision(){
         'folio',code,'amount',amount,'method',COALESCE(m->>'method',p->>'method',p->>'itcc_payment_method'),
         'receiver',COALESCE(m->>'owner_staff_label',m->>'owner_name',b->>'owner_staff_label',b->>'owner_name'),
         'box',CASE WHEN m->>'box_id' IS NOT NULL THEN 'CC-'||lpad(m->>'box_id',8,'0') END,
-        'total_paid',m->>'total_paid_after','balance',m->>'balance_after','quantity',m->>'quantity',
+        'total_paid',COALESCE(m->>'total_paid_after',d->>'total_paid'),'balance',COALESCE(m->>'balance_after',d->>'balance'),'quantity',m->>'quantity',
         'cash_received',d->>'efectivo','transfer_received',d->>'transfer','card_received',d->>'tarjeta',
         'tariff',t->>'label','previous_price',COALESCE(d->'before'->>'unit_price',d->>'previous_cost'),
-        'new_price',COALESCE(d->'after'->>'unit_price',d->>'new_cost'),'reference_id',NEW.entity_id));
+        'new_price',COALESCE(d->'after'->>'unit_price',d->>'new_cost'),'reference_id',NEW.entity_id)
+        ||CASE WHEN NEW.action='UPDATE_STUDENT' THEN jsonb_build_object(
+          'changed_fields',d->>'changed_fields','previous_package',d->>'previous_package','new_package',d->>'new_package',
+          'previous_package_price',d->>'previous_package_price','new_package_price',d->>'new_package_price')
+          ELSE '{}'::jsonb END);
       INSERT INTO itcc_supervision_events(audit_id,action,actor_user_id,actor_name,occurred_at,payload)
         VALUES(NEW.id,NEW.action,NEW.actor_user_id,actor,COALESCE(NEW.created_at::timestamptz,clock_timestamp()),payload)
         ON CONFLICT(audit_id) DO NOTHING RETURNING id INTO eid;
@@ -118,7 +121,7 @@ const readyWA=()=>Boolean(/^AC[0-9a-f]{32}$/i.test(process.env.ITCC_TWILIO_ACCOU
 const clean=v=>String(v??"—").replace(/[\r\n\t]+/g," ").trim().slice(0,180)||"—";
 export function emailBody(p){
  if(p.action==="VERIFY_EMAIL")return "ITCC · Confirma tu correo de Administración General\n\nCódigo de verificación: "+p.code+"\nEs válido por 15 minutos. Escríbelo dentro de Control financiero > Notificaciones administrativas. No contiene información de alumnos.";
- const fields=[["Movimiento",labels[p.action]||p.action],["Fecha",fmt(p.at)],["Realizó",p.actor],["Alumno",p.student_name],["Campus/caja",p.campus],["Folio",p.folio],["Caja",p.box],["Responsable original",p.receiver],["Importe",p.amount==null?null:money(p.amount)],["Método",p.method],["Total abonado",p.total_paid==null?null:money(p.total_paid)],["Saldo",p.balance==null?null:money(p.balance)],["Cantidad",p.quantity],["Efectivo recibido",p.cash_received==null?null:money(p.cash_received)],["Transferencia verificada",p.transfer_received==null?null:money(p.transfer_received)],["Tarjeta verificada",p.card_received==null?null:money(p.card_received)],["Tarifa",p.tariff],["Precio anterior",p.previous_price==null?null:money(p.previous_price)],["Precio nuevo",p.new_price==null?null:money(p.new_price)]];
+ const fields=[["Movimiento",labels[p.action]||p.action],["Fecha",fmt(p.at)],["Realizó",p.actor],["Alumno",p.student_name],["Expediente",p.action==="UPDATE_STUDENT"?p.student_id:null],["Campos modificados",p.changed_fields],["Paquete anterior",p.previous_package],["Paquete nuevo",p.new_package],["Precio contratado anterior",p.previous_package_price==null?null:money(p.previous_package_price)],["Precio contratado nuevo",p.new_package_price==null?null:money(p.new_package_price)],["Campus/caja",p.campus],["Folio",p.folio],["Caja",p.box],["Responsable original",p.receiver],["Importe",p.amount==null?null:money(p.amount)],["Método",p.method],["Total abonado",p.total_paid==null?null:money(p.total_paid)],["Saldo",p.balance==null?null:money(p.balance)],["Cantidad",p.quantity],["Efectivo recibido",p.cash_received==null?null:money(p.cash_received)],["Transferencia verificada",p.transfer_received==null?null:money(p.transfer_received)],["Tarjeta verificada",p.card_received==null?null:money(p.card_received)],["Tarifa",p.tariff],["Precio anterior",p.previous_price==null?null:money(p.previous_price)],["Precio nuevo",p.new_price==null?null:money(p.new_price)]];
  return "CONTROL FINANCIERO ITCC\n\n"+fields.filter(([,v])=>v!=null&&v!=="").map(([k,v])=>k+": "+clean(v)).join("\n")+"\n\nConsulta con tu cuenta administrativa: https://portalitcc.com/finance/control\nRegistro interno; no confirma depósitos bancarios.";
 }
 export function waVariables(p){
