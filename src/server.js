@@ -41,6 +41,8 @@ import {
 import { sendWhatsApp } from "./whatsapp.js";
 import { getStudentTotals } from "./totals.js";
 import { registerStudentEdit } from "./student_edit.js";
+import { guardAsyncRoutes, respondServerError } from "./runtime_safety.js";
+import { studentDeleteHandler, registerTestStudentDeletion } from "./student_delete.js";
 import { generateLiquidationPDF } from "./pdf.js";
 import { STAFF_TITLES, isStaffRole, staffProfile, staffIdentity, validNewPassword, staffFormToken, checkStaffForm, prepareStaffAccounts, registerStaffAccounts, registerHistoryIssue } from "./staff_accounts.js";
 
@@ -113,7 +115,9 @@ const upload = multer({ storage });
 
 const uploadExcel = multer({ storage: multer.memoryStorage() });
 
-const app = express();
+const app = guardAsyncRoutes(express());
+// An idle PostgreSQL connection can emit an error outside any request.
+pool.on("error", error => console.error("ITCC conexión PostgreSQL inactiva", error?.code || error?.name || "ERROR"));
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1405,7 +1409,7 @@ const conditions = [
         SUM(
           GREATEST(
             0,
-            COALESCE(p.cost, 0)
+            COALESCE(s.contracted_package_price, p.cost, 0)
             - COALESCE(s.discount_amount, 0)
           )
         )::numeric AS total_contracted,
@@ -1417,7 +1421,7 @@ const conditions = [
         SUM(
           GREATEST(
             0,
-            COALESCE(p.cost, 0)
+            COALESCE(s.contracted_package_price, p.cost, 0)
             - COALESCE(s.discount_amount, 0)
             - COALESCE(pay.total_paid, 0)
           )
@@ -1427,7 +1431,7 @@ const conditions = [
           WHERE
             GREATEST(
               0,
-              COALESCE(p.cost, 0)
+              COALESCE(s.contracted_package_price, p.cost, 0)
               - COALESCE(s.discount_amount, 0)
               - COALESCE(pay.total_paid, 0)
             ) <= 0
@@ -1437,7 +1441,7 @@ const conditions = [
           WHERE
             GREATEST(
               0,
-              COALESCE(p.cost, 0)
+              COALESCE(s.contracted_package_price, p.cost, 0)
               - COALESCE(s.discount_amount, 0)
               - COALESCE(pay.total_paid, 0)
             ) > 0
@@ -1500,7 +1504,7 @@ const conditions = [
 
         p.name AS package_name,
 
-        COALESCE(p.cost, 0)::numeric AS package_cost,
+        COALESCE(s.contracted_package_price, p.cost, 0)::numeric AS package_cost,
 
         COALESCE(
           s.discount_amount,
@@ -1514,7 +1518,7 @@ const conditions = [
 
         GREATEST(
           0,
-          COALESCE(p.cost, 0)
+          COALESCE(s.contracted_package_price, p.cost, 0)
           - COALESCE(s.discount_amount, 0)
           - COALESCE(pay.total_paid, 0)
         )::numeric AS balance
@@ -1569,7 +1573,7 @@ const conditions = [
         SUM(
           GREATEST(
             0,
-            COALESCE(p.cost, 0)
+            COALESCE(s.contracted_package_price, p.cost, 0)
             - COALESCE(s.discount_amount, 0)
           )
         )::numeric AS total_contracted,
@@ -1581,7 +1585,7 @@ const conditions = [
         SUM(
           GREATEST(
             0,
-            COALESCE(p.cost, 0)
+            COALESCE(s.contracted_package_price, p.cost, 0)
             - COALESCE(s.discount_amount, 0)
             - COALESCE(pay.total_paid, 0)
           )
@@ -1591,7 +1595,7 @@ const conditions = [
           WHERE
             GREATEST(
               0,
-              COALESCE(p.cost, 0)
+              COALESCE(s.contracted_package_price, p.cost, 0)
               - COALESCE(s.discount_amount, 0)
               - COALESCE(pay.total_paid, 0)
             ) <= 0
@@ -1601,7 +1605,7 @@ const conditions = [
           WHERE
             GREATEST(
               0,
-              COALESCE(p.cost, 0)
+              COALESCE(s.contracted_package_price, p.cost, 0)
               - COALESCE(s.discount_amount, 0)
               - COALESCE(pay.total_paid, 0)
             ) > 0
@@ -1835,7 +1839,7 @@ app.get("/reports/packages.xlsx", requireAuth, requireRole("ADMIN","CAJERO"), re
           WHERE
             GREATEST(
               0,
-              COALESCE(p.cost, 0)
+              COALESCE(s.contracted_package_price, p.cost, 0)
               - COALESCE(s.discount_amount, 0)
               - COALESCE(pay.total_paid, 0)
             ) <= 0
@@ -1845,7 +1849,7 @@ app.get("/reports/packages.xlsx", requireAuth, requireRole("ADMIN","CAJERO"), re
           WHERE
             GREATEST(
               0,
-              COALESCE(p.cost, 0)
+              COALESCE(s.contracted_package_price, p.cost, 0)
               - COALESCE(s.discount_amount, 0)
               - COALESCE(pay.total_paid, 0)
             ) > 0
@@ -1858,7 +1862,7 @@ app.get("/reports/packages.xlsx", requireAuth, requireRole("ADMIN","CAJERO"), re
         SUM(
           GREATEST(
             0,
-            COALESCE(p.cost, 0)
+            COALESCE(s.contracted_package_price, p.cost, 0)
             - COALESCE(s.discount_amount, 0)
             - COALESCE(pay.total_paid, 0)
           )
@@ -1909,13 +1913,13 @@ app.get("/reports/packages.xlsx", requireAuth, requireRole("ADMIN","CAJERO"), re
         gy.year AS grad_year,
         p.name AS package_name,
 
-        COALESCE(p.cost, 0)::numeric AS package_cost,
+        COALESCE(s.contracted_package_price, p.cost, 0)::numeric AS package_cost,
         COALESCE(s.discount_amount, 0)::numeric AS discount_amount,
         COALESCE(pay.total_paid, 0)::numeric AS total_paid,
 
         GREATEST(
           0,
-          COALESCE(p.cost, 0)
+          COALESCE(s.contracted_package_price, p.cost, 0)
           - COALESCE(s.discount_amount, 0)
           - COALESCE(pay.total_paid, 0)
         )::numeric AS balance
@@ -2216,7 +2220,7 @@ const s = await q(
     THEN true
     ELSE false
   END AS has_refund,
-      (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as balance
+      (GREATEST(0, COALESCE(s.contracted_package_price, p.cost, 0) - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as balance
     FROM students s
     LEFT JOIN campuses c ON c.id = s.campus_id
     LEFT JOIN shifts sh ON sh.id = s.shift_id
@@ -2506,9 +2510,9 @@ app.get("/students/export/download", requireAuth, requireRole("ADMIN"), async (r
     s.grade,
     s."group" AS grupo,
     p.name AS paquete,
-COALESCE(p.cost, 0) AS total_paquete,
+GREATEST(0,COALESCE(s.contracted_package_price, p.cost, 0)-COALESCE(s.discount_amount,0)) AS total_paquete,
 COALESCE(SUM(CASE WHEN pay.status = 'CONFIRMED' THEN pay.amount ELSE 0 END), 0) AS abonado,
-COALESCE(p.cost, 0) - COALESCE(SUM(CASE WHEN pay.status = 'CONFIRMED' THEN pay.amount ELSE 0 END), 0) AS saldo_pendiente
+GREATEST(0,COALESCE(s.contracted_package_price, p.cost, 0)-COALESCE(s.discount_amount,0)) - COALESCE(SUM(CASE WHEN pay.status = 'CONFIRMED' THEN pay.amount ELSE 0 END), 0) AS saldo_pendiente
   FROM students s
   LEFT JOIN campuses c ON c.id = s.campus_id
   LEFT JOIN shifts sh ON sh.id = s.shift_id
@@ -3347,7 +3351,7 @@ app.get("/students/:id",
   const payments=pay.map(r=>({...r,created_at_fmt:dayjs(r.created_at).format("DD/MM/YYYY HH:mm")}));
 
   const body = await new Promise((resolve, reject) => {
-    res.render("student_view", { student: annotatedStudent, totals, payments, user: req.session.user }, (err, html) => err ? reject(err) : resolve(html));
+    res.render("student_view", { student: annotatedStudent, totals, payments, user: req.session.user, cashCsrf: cashCsrf(req) }, (err, html) => err ? reject(err) : resolve(html));
   });
   render(req,res,"layout", { title:"Alumno", active:"students", body });
 });
@@ -3369,7 +3373,7 @@ app.get("/students/:id/refund", requireAuth, requireRole("ADMIN"), async (req, r
         s.graduation_status,
         c.name AS campus_name,
         p.name AS package_name,
-        COALESCE(p.cost, 0)::numeric AS package_cost,
+        COALESCE(s.contracted_package_price, p.cost, 0)::numeric AS package_cost,
         COALESCE(s.discount_amount, 0)::numeric AS discount_amount,
         COALESCE(pay.total_paid, 0)::numeric AS total_paid
 
@@ -3429,7 +3433,9 @@ app.get("/students/:id/refund", requireAuth, requireRole("ADMIN"), async (req, r
         {
           student,
           totalRefunded,
-          refundableAmount
+          refundableAmount,
+          cashCsrf: cashCsrf(req),
+          refundRequestKey: crypto.randomUUID()
         },
         (err, html) => {
           if (err) return reject(err);
@@ -3584,232 +3590,54 @@ app.post("/students/:studentId/extra-tickets/:saleId/cancel", requireAuth, requi
 app.post("/students/:id/extra-tickets", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("create_payments"), requirePermission("create_extra_tickets"), requireStudentCampus, registerExtraSale);
 
 app.post("/students/:id/refund", requireAuth, requireRole("ADMIN"), async (req, res) => {
+  const studentId = Number(req.params.id);
+  const actorId = req.session.user.id;
+  const amountText = req.body.amount;
+  const reason = typeof req.body.reason === "string" ? req.body.reason.trim() : "";
+  const notes = typeof req.body.notes === "string" ? req.body.notes.trim() : "";
+  const cancelGraduation = req.body.cancel_graduation === "1";
+  const requestKey = req.body.refund_request_key;
+  if (!req.session.cashCsrf || typeof req.body.cash_csrf !== "string" || req.body.cash_csrf !== req.session.cashCsrf)
+    return res.status(403).send("Formulario vencido. Vuelve a abrir la devolución.");
+  if (!Number.isInteger(studentId) || studentId <= 0 || studentId > 2147483647 ||
+      typeof amountText !== "string" || !/^\d{1,10}(\.\d{1,2})?$/.test(amountText) || Number(amountText)<=0 ||
+      !reason || reason.length > 250 || notes.length > 2000 ||
+      typeof requestKey !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey))
+    return res.status(400).send("Revisa el monto, motivo, observaciones y formulario de devolución.");
+  const amount = Number(amountText).toFixed(2);
   try {
-
-    const studentId = Number(req.params.id);
-
-    const amount =
-      Number(req.body.amount || 0);
-
-    const reason =
-      String(req.body.reason || "").trim();
-
-    const notes =
-      String(req.body.notes || "").trim();
-
-    const cancelGraduation =
-      req.body.cancel_graduation === "1";
-
-
-    // ==========================================
-    // VALIDACIONES BÁSICAS
-    // ==========================================
-
-    if (!Number.isInteger(studentId) || studentId <= 0) {
-      return res.status(400).send(
-        "Alumno no válido"
-      );
-    }
-
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return res.status(400).send(
-        "El monto de devolución no es válido"
-      );
-    }
-
-    if (!reason) {
-      return res.status(400).send(
-        "Debes indicar el motivo de la devolución"
-      );
-    }
-
-
-    // ==========================================
-    // VERIFICAR ALUMNO
-    // ==========================================
-
-    const studentResult = await q(
-      `
-      SELECT
-        id,
-        full_name,
-        graduation_status
-      FROM students
-      WHERE id = $1
-      LIMIT 1
-      `,
-      [studentId]
-    );
-
-    if (studentResult.rows.length === 0) {
-      return res.status(404).send(
-        "Alumno no encontrado"
-      );
-    }
-
-
-    // ==========================================
-    // TOTAL PAGADO
-    // ==========================================
-
-    const paymentsResult = await q(
-      `
-      SELECT
-        COALESCE(SUM(amount), 0)::numeric
-          AS total_paid
-      FROM payments
-      WHERE student_id = $1
-        AND status = 'CONFIRMED'
-      `,
-      [studentId]
-    );
-
-    const totalPaid =
-      Number(
-        paymentsResult.rows[0]?.total_paid || 0
-      );
-
-
-    // ==========================================
-    // DEVOLUCIONES ANTERIORES
-    // ==========================================
-
-    const refundsResult = await q(
-      `
-      SELECT
-        COALESCE(SUM(amount), 0)::numeric
-          AS total_refunded
-      FROM graduation_refunds
-      WHERE student_id = $1
-      `,
-      [studentId]
-    );
-
-    const totalRefunded =
-      Number(
-        refundsResult.rows[0]?.total_refunded || 0
-      );
-
-    const refundableAmount =
-      Math.max(
-        0,
-        totalPaid - totalRefunded
-      );
-
-
-    // ==========================================
-    // EVITAR DEVOLVER MÁS DE LO PAGADO
-    // ==========================================
-
-    if (amount > refundableAmount) {
-
-      return res.status(400).send(`
-        No es posible realizar esta devolución.
-        <br><br>
-        Total pagado: $${totalPaid.toFixed(2)}
-        <br>
-        Ya devuelto: $${totalRefunded.toFixed(2)}
-        <br>
-        Disponible para devolver:
-        $${refundableAmount.toFixed(2)}
-      `);
-
-    }
-
-
-    // ==========================================
-    // REGISTRAR DEVOLUCIÓN
-    // ==========================================
-
-    await q(
-      `
-      INSERT INTO graduation_refunds
-      (
-        student_id,
-        amount,
-        reason,
-        notes,
-        refund_date,
-        created_by
-      )
-      VALUES
-      (
-        $1,
-        $2,
-        $3,
-        $4,
-        CURRENT_DATE,
-        $5
-      )
-      `,
-      [
-        studentId,
-        amount,
-        reason,
-        notes || null,
-        req.session.user?.id || null
-      ]
-    );
-
-
-    // ==========================================
-    // SI CANCELA GRADUACIÓN
-    // ==========================================
-
-    if (cancelGraduation) {
-
-      await q(
-        `
-        UPDATE students
-        SET
-          graduation_status = 'REFUNDED',
-          billing_active = false
-        WHERE id = $1
-        `,
-        [studentId]
-      );
-
-    }
-
-
-    // ==========================================
-    // AUDITORÍA
-    // ==========================================
-
-    await audit(
-      req,
-      "CREATE_REFUND",
-      "student",
-      studentId,
-      {
-        amount,
-        reason,
-        notes,
-        cancel_graduation:
-          cancelGraduation
+    const result = await financeTransaction(async c => {
+      const student = (await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId])).rows[0];
+      if (!student) return "MISSING";
+      const existing = (await c.query(
+        "SELECT details FROM audit_log WHERE action='CREATE_REFUND' AND UPPER(entity)='STUDENT' AND entity_id=$1 AND details->>'request_key'=$2 LIMIT 1",
+        [studentId,requestKey])).rows[0];
+      if(existing) {
+        const d=existing.details;
+        return Number(d.amount)===Number(amount)&&d.reason===reason&&String(d.notes||"")===notes&&d.cancel_graduation===cancelGraduation ? "EXISTS" : "USED";
       }
-    );
-
-
-    // ==========================================
-    // REGRESAR A CONTROL ESCOLAR
-    // ==========================================
-
-    return res.redirect(
-      `/students?refund_success=1`
-    );
-
-
-  } catch (err) {
-
-    console.error(
-      "Error al registrar devolución:",
-      err
-    );
-
-    res.status(500).send(
-      "Error al registrar la devolución"
-    );
+      const balance = (await c.query(`
+        SELECT (SELECT COALESCE(SUM(amount),0) FROM payments WHERE student_id=$1 AND status='CONFIRMED') AS paid,
+               (SELECT COALESCE(SUM(amount),0) FROM graduation_refunds WHERE student_id=$1) AS refunded
+      `,[studentId])).rows[0];
+      const available = Math.max(0,Math.round(Number(balance.paid)*100)-Math.round(Number(balance.refunded)*100));
+      if(Math.round(Number(amount)*100)>available) return "EXCEEDS";
+      const refund=(await c.query(`INSERT INTO graduation_refunds(student_id,amount,reason,notes,refund_date,created_by)
+        VALUES($1,$2,$3,$4,CURRENT_DATE,$5) RETURNING id`,[studentId,amount,reason,notes||null,actorId])).rows[0];
+      if(cancelGraduation) await c.query("UPDATE students SET graduation_status='REFUNDED',billing_active=false WHERE id=$1",[studentId]);
+      await c.query("INSERT INTO audit_log(actor_user_id,action,entity,entity_id,details) VALUES($1,'CREATE_REFUND','student',$2,$3)",
+        [actorId,studentId,{amount:Number(amount),reason,notes,cancel_graduation:cancelGraduation,refund_id:refund.id,request_key:requestKey}]);
+      return "OK";
+    });
+    if(result==="MISSING") return res.status(404).send("Alumno no encontrado.");
+    if(result==="EXCEEDS") return res.status(409).send("El importe excede el saldo disponible para devolución. Vuelve a abrir el expediente.");
+    if(result==="USED") return res.status(409).send("Este formulario ya se utilizó con otros datos. Abre uno nuevo.");
+    flash(req,"success",result==="EXISTS"?"La devolución ya estaba registrada; no se duplicó.":"Devolución registrada correctamente.");
+    return res.redirect(303,"/students?refund_success=1");
+  } catch(error) {
+    console.error("ITCC devolución",error.code||error.name||"ERROR");
+    flash(req,"danger","No se pudo confirmar la devolución. Consulta el expediente antes de reintentar.");
+    return res.redirect(303,"/students");
   }
 });
 app.post("/students/:id/toggle-billing", requireAuth, requireRole("ADMIN","CAJERO"), requirePermission("activate_billing"), requireStudentCampus, async (req, res) => {
@@ -3983,51 +3811,7 @@ app.post("/students/graduate-filtered", requireAuth, requireRole("ADMIN"), async
   flash(req, "success", `Se marcaron ${result.rows.length} alumnos como egresados.`);
   res.redirect("/students");
 });
-app.post("/students/:id/delete", requireAuth, requireRole("ADMIN"), async (req, res) => {
-  const studentId = Number(req.params.id);
-
-  const existing = await q(`SELECT * FROM students WHERE id = $1`, [studentId]);
-  if (!existing.rows[0]) {
-    flash(req, "danger", "Alumno no encontrado.");
-    return res.redirect("/students");
-  }
-
-  const accountResult = await q(
-    `SELECT user_id FROM student_accounts WHERE student_id = $1`,
-    [studentId]
-  );
-
-  const userId = accountResult.rows[0]?.user_id || null;
-
-  await q(`DELETE FROM change_requests WHERE student_id = $1`, [studentId]);
-  await q(`DELETE FROM student_accounts WHERE student_id = $1`, [studentId]);
-
-if (userId) {
-  await q(
-    `UPDATE audit_log
-     SET actor_user_id = NULL
-     WHERE actor_user_id = $1`,
-    [userId]
-  );
-
-  await q(
-    `DELETE FROM users
-     WHERE id = $1
-       AND role = 'STUDENT'`,
-    [userId]
-  );
-}
-
-  await q(`DELETE FROM students WHERE id = $1`, [studentId]);
-
-  await audit(req, "DELETE_STUDENT", "STUDENT", studentId, {
-    full_name: existing.rows[0].full_name,
-    deleted_user_id: userId
-  });
-
-  flash(req, "success", "Alumno y usuario vinculados eliminados correctamente.");
-  res.redirect("/students");
-});
+app.post("/students/:id/delete", requireAuth, requireRole("ADMIN"), studentDeleteHandler(financeTransaction,flash));
 app.post("/students/billing-multiple", requireAuth, requireRole("ADMIN"), async (req, res) => {
   const ids = Array.isArray(req.body.student_ids)
     ? req.body.student_ids
@@ -4061,73 +3845,8 @@ app.post("/students/billing-multiple", requireAuth, requireRole("ADMIN"), async 
 
   return res.redirect("/students");
 });
-app.post("/students/delete-multiple", requireAuth, requireRole("ADMIN"), async (req, res) => {
-  try {
-    let { student_ids } = req.body;
-
-    if (!student_ids) {
-      flash(req, "warning", "No seleccionaste alumnos para eliminar.");
-      return res.redirect("/students");
-    }
-
-    if (!Array.isArray(student_ids)) {
-      student_ids = [student_ids];
-    }
-
-    const ids = student_ids
-      .map(id => Number(id))
-      .filter(id => !Number.isNaN(id));
-
-    if (!ids.length) {
-      flash(req, "warning", "No se recibieron alumnos válidos para eliminar.");
-      return res.redirect("/students");
-    }
-
-    const linkedAccounts = await q(
-      `SELECT student_id, user_id
-       FROM student_accounts
-       WHERE student_id = ANY($1)`,
-      [ids]
-    );
-
-    const userIds = linkedAccounts.rows
-      .map(r => Number(r.user_id))
-      .filter(id => !Number.isNaN(id));
-
-    await q(`DELETE FROM change_requests WHERE student_id = ANY($1)`, [ids]);
-    await q(`DELETE FROM student_accounts WHERE student_id = ANY($1)`, [ids]);
-
-if (userIds.length) {
-  await q(
-    `UPDATE audit_log
-     SET actor_user_id = NULL
-     WHERE actor_user_id = ANY($1)`,
-    [userIds]
-  );
-
-  await q(
-    `DELETE FROM users
-     WHERE id = ANY($1)
-       AND role = 'STUDENT'`,
-    [userIds]
-  );
-}
-
-    await q(`DELETE FROM students WHERE id = ANY($1)`, [ids]);
-
-    await audit(req, "DELETE_MULTIPLE_STUDENTS", "STUDENT", null, {
-      student_ids: ids,
-      deleted_user_ids: userIds
-    });
-
-    flash(req, "success", `Se eliminaron ${ids.length} alumnos y sus usuarios vinculados correctamente.`);
-    return res.redirect("/students");
-  } catch (err) {
-    console.error("Error eliminando alumnos en bloque:", err);
-    flash(req, "danger", "Ocurrió un error al eliminar los alumnos seleccionados.");
-    return res.redirect("/students");
-  }
-});
+app.post("/students/delete-multiple", requireAuth, requireRole("ADMIN"), studentDeleteHandler(financeTransaction,flash,true));
+registerTestStudentDeletion(app,{transaction:financeTransaction,requireAuth,requireRole,render,flash,cashCsrf,comparePassword:(password,hash)=>bcrypt.compare(password,hash)});
 app.post("/students/:id/resend-credentials", requireAuth, requireRole("ADMIN"), async (req,res) => {
   const studentId = Number(req.params.id);
   const reset=await createStudentAccountAndSend(req, studentId);
@@ -4734,9 +4453,11 @@ app.post("/payments/:id/cancel",
   async (req,res) => {
 
   const user = req.session.user;
+  if(!req.session.cashCsrf || typeof req.body.cash_csrf!=="string" || req.body.cash_csrf!==req.session.cashCsrf)
+    return res.status(403).send("Formulario vencido. Vuelve a abrir el historial.");
   const paymentId = Number(req.params.id);
 
-  if (!Number.isSafeInteger(paymentId) || paymentId <= 0) {
+  if (!Number.isSafeInteger(paymentId) || paymentId <= 0 || paymentId > 2147483647) {
     return res.status(400).send("Pago invalido");
   }
 
@@ -4781,7 +4502,9 @@ app.post("/payments/:id/cancel",
     String(req.body.reason || "").trim() ||
     "Cancelado por usuario autorizado";
 
-  const updated = await financeTransaction(async c=>{await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId]);return c.query(`
+  const updated = await financeTransaction(async c=>{
+    await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId]);
+    const result=await c.query(`
     UPDATE payments
     SET
       status = 'CANCELED',
@@ -4795,26 +4518,17 @@ app.post("/payments/:id/cancel",
     user.id,
     reason,
     paymentId
-  ]);});
+  ]);
+    if(result.rows.length) await c.query("INSERT INTO audit_log(actor_user_id,action,entity,entity_id,details) VALUES($1,'CANCEL_PAYMENT','PAYMENT',$2,$3)",
+      [user.id,paymentId,{student_id:studentId,campus_id:payment.campus_id,amount:payment.amount,reason}]);
+    return result;
+  });
 
   if (!updated.rows.length) {
     return res.status(409).send(
       "El pago ya fue modificado"
     );
   }
-
-  await audit(
-    req,
-    "CANCEL_PAYMENT",
-    "PAYMENT",
-    paymentId,
-    {
-      student_id: studentId,
-      campus_id: payment.campus_id,
-      amount: payment.amount,
-      reason: reason
-    }
-  );
 
   flash(
     req,
@@ -4869,13 +4583,13 @@ let estadoCondition = "";
 
 if (filters.estado === "adeudo") {
   estadoCondition = `
-    AND (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) > 0
+    AND (GREATEST(0, COALESCE(s.contracted_package_price, p.cost, 0) - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) > 0
   `;
 }
 
 if (filters.estado === "pagado") {
   estadoCondition = `
-    AND (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) = 0
+    AND (GREATEST(0, COALESCE(s.contracted_package_price, p.cost, 0) - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0)) = 0
   `;
 }
 
@@ -4901,7 +4615,7 @@ const r = await q(
   s."group" as group_name,
   p.name as package_name,
     c.name as campus_name, sh.name as shift_name, gp.name as period_name, gy.year as grad_year,
-    (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as balance
+    (GREATEST(0, COALESCE(s.contracted_package_price, p.cost, 0) - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as balance
   FROM students s
   LEFT JOIN campuses c ON c.id=s.campus_id
   LEFT JOIN shifts sh ON sh.id=s.shift_id
@@ -4943,9 +4657,9 @@ app.post("/arrears/send",
   const r = await q(
     `
     SELECT s.id, s.full_name, s.phone_e164,
-      p.name as package_name, p.cost, COALESCE(s.discount_amount,0) as discount_amount,
+      p.name as package_name, COALESCE(s.contracted_package_price,p.cost) AS cost, COALESCE(s.discount_amount,0) as discount_amount,
       COALESCE(pay.total_paid,0) as total_paid,
-      (GREATEST(0, p.cost - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as balance
+      (GREATEST(0, COALESCE(s.contracted_package_price, p.cost, 0) - COALESCE(s.discount_amount,0)) - COALESCE(pay.total_paid,0))::numeric as balance
     FROM students s
     LEFT JOIN packages p ON p.id=s.package_id
     LEFT JOIN (
@@ -11597,6 +11311,17 @@ doc
     }
   }
 );
+const ticketEligibleSQL = `gt.itcc_test_voided_at IS NULL AND EXISTS(
+  SELECT 1 FROM students st LEFT JOIN packages pk ON pk.id=st.package_id
+  WHERE st.id=gt.student_id AND st.billing_active IS TRUE AND st.graduation_active IS TRUE
+    AND COALESCE(st.graduation_status,'ACTIVE')<>'REFUNDED'
+    AND st.package_id IS NOT NULL AND COALESCE(st.contracted_package_price,pk.cost) IS NOT NULL
+    AND GREATEST(0,COALESCE(st.contracted_package_price,pk.cost)-COALESCE(st.discount_amount,0))
+      <=(SELECT COALESCE(SUM(amount),0) FROM payments WHERE student_id=st.id AND status='CONFIRMED')
+) AND (gt.ticket_type<>'EXTRA' OR gt.itcc_extra_sale_id IS NULL OR EXISTS(
+  SELECT 1 FROM extra_ticket_sales es WHERE es.id=gt.itcc_extra_sale_id AND es.student_id=gt.student_id AND es.payment_status='PAID'
+))`;
+
 app.get("/tickets/verify/:token", requireTicketOperator, async (req, res) => {
   try {
     const token = String(req.params.token || "").trim();
@@ -11613,6 +11338,7 @@ app.get("/tickets/verify/:token", requireTicketOperator, async (req, res) => {
         gt.secure_token,
         gt.ticket_type,
         gt.status,
+        (${ticketEligibleSQL}) AS can_accredit,
         gt.used_at,
         gt.created_at,
         s.full_name AS student_name,
@@ -11811,6 +11537,7 @@ app.get("/tickets/verify/:token", requireTicketOperator, async (req, res) => {
     }
 
     const ticket = result.rows[0];
+    if(ticket.status==="AVAILABLE" && ticket.can_accredit!==true) ticket.status="NO DISPONIBLE";
 
     // ============================================
     // BOLETO YA UTILIZADO
@@ -13550,20 +13277,23 @@ app.post("/tickets/accredit/:token", requireTicketOperator, async (req, res) => 
       );
     }
 
-    const result = await q(
-      `
-      UPDATE graduation_tickets
-      SET
-        status = 'USED',
-        used_at = NOW(),
-        used_by_operator = $2,
-        updated_at = NOW()
-      WHERE secure_token = $1
-        AND status = 'AVAILABLE'
-      RETURNING id, folio, student_id, status, used_at
-      `,
-      [token, operatorId]
-    );
+    const result = await financeTransaction(async c => {
+      const source=(await c.query("SELECT student_id FROM graduation_tickets WHERE secure_token=$1",[token])).rows[0];
+      if(!source) return {rows:[]};
+      const st=await c.query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[source.student_id]);
+      if(!st.rows.length) return {rows:[]};
+      const updated=await c.query(`
+        UPDATE graduation_tickets gt SET status='USED', used_at=NOW(),used_by_operator=$2,updated_at=NOW()
+        WHERE gt.secure_token=$1 AND gt.status='AVAILABLE' AND gt.student_id=$3 AND (${ticketEligibleSQL})
+        RETURNING gt.id,gt.folio,gt.student_id,gt.status,gt.used_at
+      `,[token,operatorId,source.student_id]);
+      if(updated.rows.length) {
+        const ticket=updated.rows[0];
+        await c.query(`INSERT INTO graduation_ticket_logs(ticket_id,action,previous_status,new_status,scanned_token,performed_by_operator,ip_address,user_agent)
+          VALUES($1,'ACCREDIT','AVAILABLE','USED',$2,$3,$4,$5)`,[ticket.id,token,operatorId,req.ip||null,req.get("user-agent")||null]);
+      }
+      return updated;
+    });
 
     if (result.rows.length === 0) {
       const check = await q(
@@ -13597,37 +13327,11 @@ app.post("/tickets/accredit/:token", requireTicketOperator, async (req, res) => 
       return res.send(`
         <h2>⚠️ BOLETO NO DISPONIBLE</h2>
         <p><strong>Folio:</strong> ${ticket.folio}</p>
-        <p><strong>Estado:</strong> ${ticket.status}</p>
+        <p><strong>Estado:</strong> ${ticket.status === "AVAILABLE" ? "Bloqueado por situación de graduación o saldo" : ticket.status}</p>
       `);
     }
 
     const ticket = result.rows[0];
-
-    await q(
-      `
-      INSERT INTO graduation_ticket_logs (
-        ticket_id,
-        action,
-        previous_status,
-        new_status,
-        scanned_token,
-        performed_by_operator,
-        ip_address,
-        user_agent
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      `,
-      [
-        ticket.id,
-        "ACCREDIT",
-        "AVAILABLE",
-        "USED",
-        token,
-        operatorId,
-        req.ip || null,
-        req.get("user-agent") || null
-      ]
-    );
 
     res.send(`
       <!DOCTYPE html>
@@ -14231,7 +13935,7 @@ doc.image(paymentHistoryLogoPath, 30, 13, {
   }
   doc.end();
   const bytes=await pdfResult;
-  await financeTransaction(async c=>{const query=c.query.bind(c);await registerHistoryIssue({code,folio,student,totals,actor,generatedAt},bytes,query);await archiveVerification(query,verification,bytes);});
+  await financeTransaction(async c=>{const query=c.query.bind(c);const locked=await query("SELECT id FROM students WHERE id=$1 FOR UPDATE",[studentId]);if(!locked.rows.length)throw new Error("Alumno no disponible");await registerHistoryIssue({code,folio,student,totals,actor,generatedAt},bytes,query);await archiveVerification(query,verification,bytes);});
   res.setHeader("Content-Type","application/pdf");
   res.setHeader("X-Content-Type-Options","nosniff");
   res.setHeader("Content-Disposition",`attachment; filename="historial-pagos-${folio}-${code}.pdf"`);
@@ -14848,6 +14552,8 @@ app.get("/portal/settlement.pdf",requireStudentPortal,(req,res)=>issueSettlement
 // Módulo de comprobantes y cortes de caja (independiente del historial y boletos).
 registerCashControl(app, render, requireStudentPortal);
 registerFinanceCenter(app,render,requireStudentPortal,{cashRows:getCenterCashRows,getReceipt,getExtraReceipt,getTotals:getStudentTotals});
+
+app.use(respondServerError);
 
 const port = process.env.PORT || 3000;
 

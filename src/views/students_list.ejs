@@ -261,9 +261,10 @@
     class="btn btn-danger"
     type="submit"
     formaction="/students/delete-multiple"
-    onclick="return confirm('¿Eliminar los alumnos seleccionados?')">
+    onclick="return confirm('¿Eliminar los alumnos seleccionados? Si alguno tiene historial financiero o boletos, no se eliminará ninguno.')">
     Eliminar seleccionados
   </button>
+  <button class="btn btn-outline-danger" type="submit" formaction="/students/delete-test-review">Eliminar pruebas seleccionadas</button>
 </div>
   </div>
 
@@ -425,10 +426,11 @@
       formaction="/students/<%= s.id %>/delete"
       formmethod="POST"
       class="btn btn-sm btn-outline-danger"
-      onclick="return confirm('¿Seguro que deseas eliminar este alumno?');"
+      onclick="return confirm('¿Seguro que deseas eliminar este alumno? Si tiene historial financiero o boletos, se conservará su expediente.');"
     >
       Eliminar
     </button>
+    <% if (/(?:^|\s)(?:PRUEBA|PRUEBAS|TEST)(?:\s|$)/i.test(s.full_name || "")) { %><a class="btn btn-sm btn-danger" href="/students/<%= s.id %>/delete-test">Eliminar prueba</a><% } %>
 <% } %>
 
   </div>

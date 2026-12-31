@@ -90,7 +90,8 @@
           <% if (p.status==='CONFIRMED') { %>
             <form method="post" action="/payments/<%= p.id %>/cancel" class="d-inline">
               <input type="hidden" name="student_id" value="<%= student.id %>">
-              <button class="btn btn-sm btn-outline-danger">Cancelar</button>
+              <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
+              <button class="btn btn-sm btn-outline-danger" onclick="return confirm('¿Confirmas cancelar este abono?');">Cancelar</button>
             </form>
           <% } %>
         <% } else { %>

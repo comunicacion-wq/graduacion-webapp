@@ -1,0 +1,31 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h3 class="mb-0">Eliminar expedientes de prueba</h3>
+  <a href="/students" class="btn btn-outline-secondary">Volver a Control Escolar</a>
+</div>
+<div class="alert alert-warning">Esta operación elimina expedientes ficticios y sus usuarios, pagos, boletos, devoluciones y solicitudes de la operación diaria. Conserva los registros de auditoría, documentos ya emitidos, notificaciones y evidencias de cortes anulados. No se puede deshacer desde el portal. No selecciones alumnos reales.</div>
+<div class="card card-body mb-3">
+  <h5>Alumnos seleccionados</h5>
+  <div class="table-responsive"><table class="table table-sm">
+    <thead><tr><th>ID</th><th>Alumno</th><th>Abonos</th><th>Extras</th><th>Devoluciones</th><th>Boletos</th></tr></thead>
+    <tbody><% snapshot.students.forEach(s => { const count=rows=>rows.filter(r=>Number(r.student_id)===Number(s.id)).length; %>
+      <tr><td><%= s.id %></td><td><%= s.full_name %></td><td><%= count(snapshot.payments) %></td><td><%= count(snapshot.extras) %></td><td><%= count(snapshot.refunds) %></td><td><%= count(snapshot.tickets) %></td></tr>
+    <% }); %></tbody>
+  </table></div>
+  <p class="mb-1">Importe original de los abonos: $<%= snapshot.payments.reduce((total,p)=>total+Number(p.amount||0),0).toFixed(2) %></p>
+  <p class="mb-0">Importe original de extras: $<%= snapshot.extras.reduce((total,p)=>total+Number(p.amount||0),0).toFixed(2) %></p>
+</div>
+<% if(snapshot.blockers.length){ %>
+  <div class="alert alert-danger"><strong>No se puede eliminar todavía.</strong><ul class="mb-0"><% snapshot.blockers.forEach(b=>{ %><li><%= b %></li><% }); %></ul></div>
+  <a href="/cash?tests=1" class="btn btn-outline-danger">Revisar cortes de prueba</a>
+<% } else { %>
+  <form method="post" action="/students/delete-test-confirm" class="card card-body">
+    <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
+    <input type="hidden" name="token" value="<%= token %>">
+    <label class="form-check mb-3"><input type="checkbox" class="form-check-input" name="confirm" value="1" required> Confirmo que todos los expedientes y movimientos seleccionados son ficticios, sin dinero real por cobrar, entregar o devolver.</label>
+    <label for="confirmText" class="form-label">Escribe ELIMINAR PRUEBAS</label>
+    <input id="confirmText" class="form-control mb-3" name="confirmation" autocomplete="off" required maxlength="30">
+    <label for="adminPassword" class="form-label">Contraseña de Administración General</label>
+    <input id="adminPassword" name="password" class="form-control mb-3" type="password" autocomplete="current-password" required maxlength="200">
+    <button class="btn btn-danger" type="submit">Eliminar expedientes de prueba definitivamente</button>
+  </form>
+<% } %>

@@ -65,6 +65,9 @@
       action="/students/<%= student.id %>/refund"
     >
 
+      <input type="hidden" name="cash_csrf" value="<%= cashCsrf %>">
+      <input type="hidden" name="refund_request_key" value="<%= refundRequestKey %>">
+
       <div class="mb-3">
 
         <label class="form-label">
